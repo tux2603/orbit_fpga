@@ -45,8 +45,8 @@ module lcd #(
     reg [C_S_AXI_DATA_WIDTH/8-1 : 0] axi_wstrb_reg = 'b0;
 
     // AXI4-Lite registers
-    reg [C_S_AXI_DATA_WIDTH-1:0] axi_data_array[0:NUM_REGS-1];    
-    
+    reg [C_S_AXI_DATA_WIDTH-1:0] axi_data_array[0:NUM_REGS-1];
+
     initial begin : AXI_REG_INIT
         // Initialize registers to zero
         integer i;
@@ -93,7 +93,7 @@ module lcd #(
 
     always @(posedge s_axi_aclk) begin : AXI_WRITE_FSM
         integer i, reg_addr, byte_index;
-        
+
         // Reset logic
         if (!s_axi_aresetn) begin
             for (i = 0; i < C_S_AXI_ADDR_WIDTH; i = i + 1) begin
@@ -110,8 +110,8 @@ module lcd #(
             s_axi_awready <= 1'b1;
             s_axi_wready <= 1'b1;
             s_axi_bvalid <= 1'b0; // No write response available until we process
-        end 
-        
+        end
+
         // Update logic
         else begin
             // Write logic: update the data array based on the write address and data
@@ -166,7 +166,7 @@ module lcd #(
 
     always @(posedge s_axi_aclk) begin : AXI_READ_FSM
         integer reg_addr;
-        
+
         // Reset logic
         if (!s_axi_aresetn) begin
             s_axi_rvalid <= 1'b0;
@@ -174,9 +174,9 @@ module lcd #(
 
             // By default, we are ready to accept read addresses with no data to return
             s_axi_arready <= 1'b1;
-            s_axi_rvalid <= 1'b0; 
-        end 
-        
+            s_axi_rvalid <= 1'b0;
+        end
+
         // Update logic
         else begin
             if (s_axi_arvalid && s_axi_arready) begin
@@ -240,7 +240,7 @@ module lcd #(
                         lcd_state <= LCD_STATE_FS_2;
                         lcd_state_counter <= 'b0;
                     end
-                end 
+                end
 
                 LCD_STATE_FS_2: begin
                     if (lcd_state_counter >= LCD_CMD_DELAY_MAX_COUNT) begin
@@ -330,7 +330,7 @@ module lcd #(
                     1: begin // De-assert enable to write the command
                         lcd_rs = 1'b0;
                         lcd_en = 1'b0;
-                        lcd_data = 4'b0011;                        
+                        lcd_data = 4'b0011;
                     end
                 endcase
             end
@@ -346,7 +346,7 @@ module lcd #(
                     1: begin // De-assert enable to write the command
                         lcd_rs = 1'b0;
                         lcd_en = 1'b0;
-                        lcd_data = 4'b0010;                        
+                        lcd_data = 4'b0010;
                     end
 
                     2: begin // Function set 4-bit mode, 2 lines, 5x8 dots
@@ -374,7 +374,7 @@ module lcd #(
                     1: begin // De-assert enable to write the command
                         lcd_rs = 1'b0;
                         lcd_en = 1'b0;
-                        lcd_data = 4'b0000;                        
+                        lcd_data = 4'b0000;
                     end
 
                     2: begin // Display on/off control, display on, cursor off, blink off
@@ -386,7 +386,7 @@ module lcd #(
                     3: begin // De-assert enable to write the command
                         lcd_rs = 1'b0;
                         lcd_en = 1'b0;
-                        lcd_data = 4'b1100;                        
+                        lcd_data = 4'b1100;
                     end
                 endcase
             end
@@ -402,7 +402,7 @@ module lcd #(
                     1: begin // De-assert enable to write the command
                         lcd_rs = 1'b0;
                         lcd_en = 1'b0;
-                        lcd_data = 4'b0000;                        
+                        lcd_data = 4'b0000;
                     end
 
                     2: begin // Display clear command
@@ -414,7 +414,7 @@ module lcd #(
                     3: begin // De-assert enable to write the command
                         lcd_rs = 1'b0;
                         lcd_en = 1'b0;
-                        lcd_data = 4'b0001;                        
+                        lcd_data = 4'b0001;
                     end
                 endcase
             end
@@ -430,7 +430,7 @@ module lcd #(
                     1: begin // De-assert enable to write the command
                         lcd_rs = 1'b0;
                         lcd_en = 1'b0;
-                        lcd_data = 4'b0000;                        
+                        lcd_data = 4'b0000;
                     end
 
                     2: begin // Entry mode set, increment cursor, no display shift
@@ -442,7 +442,7 @@ module lcd #(
                     3: begin // De-assert enable to write the command
                         lcd_rs = 1'b0;
                         lcd_en = 1'b0;
-                        lcd_data = 4'b0110;                        
+                        lcd_data = 4'b0110;
                     end
                 endcase
             end
@@ -458,7 +458,7 @@ module lcd #(
                     1: begin // De-assert enable to write the upper nibble
                         lcd_rs = 1'b1; // Data mode
                         lcd_en = 1'b0;
-                        lcd_data = current_char[7:4];                        
+                        lcd_data = current_char[7:4];
                     end
 
                     2: begin // Write the lower nibble of the character
@@ -470,7 +470,7 @@ module lcd #(
                     3: begin // De-assert enable to write the lower nibble
                         lcd_rs = 1'b1; // Data mode
                         lcd_en = 1'b0;
-                        lcd_data = current_char[3:0];                        
+                        lcd_data = current_char[3:0];
                     end
                 endcase
             end
@@ -486,7 +486,7 @@ module lcd #(
                     1: begin // De-assert enable to write the command
                         lcd_rs = 1'b0; // Command mode
                         lcd_en = 1'b0;
-                        lcd_data = lcd_row ? 4'b1000 : 4'b1100;                        
+                        lcd_data = lcd_row ? 4'b1000 : 4'b1100;
                     end
 
                     2: begin // Move cursor to the next line
@@ -498,7 +498,7 @@ module lcd #(
                     3: begin // De-assert enable to write the command
                         lcd_rs = 1'b0; // Command mode
                         lcd_en = 1'b0;
-                        lcd_data = 4'b0000;                        
+                        lcd_data = 4'b0000;
                     end
                 endcase
             end
