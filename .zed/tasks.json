@@ -1,0 +1,16 @@
+[
+  {
+    "label": "Make Algorithms Document",
+    "command": "lualatex",
+    "args": [
+      "--output-directory=build",
+      "--shell-escape",
+      "algorithms.tex"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT/documentation",
+    "env": {
+      "TEXMF_OUTPUT_DIRECTORY": "$ZED_WORKTREE_ROOT/documentation/build"
+    },
+    "use_new_terminal": false
+  }
+]
