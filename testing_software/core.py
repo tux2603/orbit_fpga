@@ -109,7 +109,7 @@ class FakeFloat:
         return np.int8(-1 if bits & 0x00800000 else 1)
 
     @property
-    def value(self) -> np.float32:
+    def value(self) -> float:
         return float(self)
 
     def __repr__(self):
@@ -119,71 +119,147 @@ class FakeFloat:
         return float(self.sign * self.mantissa * np.pow(2.0, self.exponent))
 
 
+class Register:
+    def __init__(self, index: int, *, value: FakeFloat|None = None, shared_registers: list[Register]|None = None):
+        self._index = index
+        self._value = value if value is not None else FakeFloat(value=0.0)
+        self._is_valid = shared_registers is None # If this register is shared, it starts as invalid
+        self._freed = False
+        self._shared_registers = shared_registers if shared_registers is not None else []
+
+        # Make sure that all the shared registers know about this register
+        for shared_register in self._shared_registers:
+            shared_register.add_shared_register(self)
+
+    def free(self):
+        # Remove the register from any shared registers and mark it as freed
+        for shared_register in self._shared_registers:
+            shared_register.remove_shared_register(self)
+
+        self._freed = True
+
+    @property
+    def index(self) -> int:
+        return self._index
+
+    @property
+    def is_freed(self) -> bool:
+        return self._freed
+
+    @property
+    def value(self) -> FakeFloat:
+        if self._freed:
+            raise ValueError("Register has been freed and cannot be accessed.")
+
+        if not self._is_valid:
+            raise ValueError("Register has been overwritten and is no longer valid.")
+
+        return self._value
+
+    @value.setter
+    def value(self, new_value: FakeFloat):
+        if self._freed is True:
+            raise ValueError("Cannot set value of a freed register.")
+
+        for shared_register in self._shared_registers:
+            shared_register._is_valid = False
+
+        self._is_valid = True
+        self._value = new_value
+
+    @property
+    def shared_registers(self) -> list[Register]:
+        return self._shared_registers
+
+    def add_shared_register(self, shared_register: Register):
+        if shared_register is self:
+            raise ValueError("A register cannot be shared with itself.")
+
+        if shared_register not in self._shared_registers:
+            self._shared_registers.append(shared_register)
+
+    def remove_shared_register(self, shared_register: Register):
+        if shared_register in self._shared_registers:
+            self._shared_registers.remove(shared_register)
+
 
 class Slice:
     def __init__(self):
-        self._registers = [FakeFloat(value=0.0) for _ in range(32)]
-        self._registers_free = [True for _ in range(32)]  # Track which registers are reserved
+        self._num_active_registers = 0
+        self._register_assignment_counts = [0 for _ in range(32)]
 
-    def read_register(self, index: int, *, release: bool = False) -> FakeFloat:
-        if index < 0 or index >= len(self._registers):
+    def reserve_register(self, *, index: int|None = None, initial_value: FakeFloat|None = None) -> Register:
+        if index is not None:
+            if index < 0 or index >= len(self._register_assignment_counts):
+                raise IndexError("Register index out of range.")
+            if self._register_assignment_counts[index] > 0:
+                raise ValueError(f"Register {index} is already reserved.")
+            self._register_assignment_counts[index] += 1
+            self._num_active_registers += 1
+            return Register(index=index, value=initial_value if initial_value is not None else FakeFloat(value=0.0))
+
+        # If no index is provided, find the first free register
+        for i in range(len(self._register_assignment_counts)):
+            if self._register_assignment_counts[i] == 0:
+                self._register_assignment_counts[i] += 1
+                self._num_active_registers += 1
+                return Register(index=i, value=initial_value if initial_value is not None else FakeFloat(value=0.0))
+
+        raise RuntimeError("No free registers available.")
+
+    def reuse_register(self, register: Register) -> Register:
+        if register.is_freed:
+            raise ValueError("Cannot reuse a freed register.")
+        index = register.index
+        if index < 0 or index >= len(self._register_assignment_counts):
             raise IndexError("Register index out of range.")
 
-        if release:
-            self._registers_free[index] = True
+        shared_registers = register.shared_registers.copy()
+        if register not in shared_registers:
+            shared_registers.append(register)
 
-        return self._registers[index]
+        self._register_assignment_counts[index] += 1
 
-    # If index is None, the result will be stored in the first register
-    # That is marked as available. If no registers are available, an exception will be raised
-    # Returns the index of the register assigned
-    def set_register(self, index: int|None=None, *, value: FakeFloat, reserve: bool = True) -> int:
-        # If index is None, find the first available register
-        if index is None:
-            if not any(self._registers_free):
-                raise RuntimeError("No available registers to set.")
+        return Register(index=index, value=register.value, shared_registers=shared_registers)
 
-            # Find the first available register
-            index = self._registers_free.index(True)
-
-        if index < 0 or index >= len(self._registers):
+    def release_register(self, register: Register):
+        if register.is_freed:
+            raise ValueError("Register is already freed.")
+        index = register.index
+        if index < 0 or index >= len(self._register_assignment_counts):
             raise IndexError("Register index out of range.")
 
-        self._registers[index] = value
+        self._register_assignment_counts[index] -= 1
 
-        if reserve:
-            self._registers_free[index] = False
+        if self._register_assignment_counts[index] < 0:
+            raise ValueError(f"Register {index} has been released more times than it was reserved.")
 
-        return index
+        if self._register_assignment_counts[index] == 0:
+            self._num_active_registers -= 1
 
-    def release_register(self, index: int):
-        if index < 0 or index >= len(self._registers):
-            raise IndexError("Register index out of range.")
+        register.free()
 
-        self._registers_free[index] = True
+    @property
+    def free_registers(self) -> int:
+        return 32 - self._num_active_registers
 
-    def reserve_register(self, index: int|None = None) -> int:
-        if index is None:
-            if not any(self._registers_free):
-                raise RuntimeError("No available registers to reserve.")
+    @property
+    def active_registers(self) -> int:
+        return self._num_active_registers
 
-            # Find the first available register
-            index = self._registers_free.index(True)
+    def operate(self, a: FakeFloat|Register, b: FakeFloat|Register,
+        c: FakeFloat|Register|None = None, d: FakeFloat|Register|None = None,
+        debug: bool = False, dest: Register|None = None, negate_product = False, subtract_c = False) -> FakeFloat:
 
-        if index < 0 or index >= len(self._registers):
-            raise IndexError("Register index out of range.")
-
-        self._registers_free[index] = False
-
-        return index
-
-    def operate(self, a: FakeFloat|int, b: FakeFloat|int,
-        c: FakeFloat|int|None = None, d: FakeFloat|int|None = None,
-        debug: bool = False, dest: int|None = None, subtract_c = False) -> FakeFloat:
-
-        if dest is not None:
-            if dest < 0 or dest >= len(self._registers):
-                raise IndexError("Destination register index out of range.")
+        # If we're using register indexes, fetch them now
+        if isinstance(a, Register):
+            a = a.value
+        if isinstance(b, Register):
+            b = b.value
+        if isinstance(c, Register):
+            c = c.value
+        if isinstance(d, Register):
+            d = d.value
 
         if debug:
             if c is None and d is None:
@@ -194,16 +270,6 @@ class Slice:
                 print(f'Performing operation ({float(a)} + {float(d)}) * {float(b)}')
             elif c is not None and d is not None:
                 print(f'Performing operation ({float(a)} + {float(d)}) * {float(b)} + {float(c)}')
-
-        # If we're using register indexes, fetch them now
-        if isinstance(a, int):
-            a = self.read_register(a)
-        if isinstance(b, int):
-            b = self.read_register(b)
-        if isinstance(c, int):
-            c = self.read_register(c)
-        if isinstance(d, int):
-            d = self.read_register(d)
 
         #  # # # # --------------- # # # #  #
         # # # # # FABRIC OPERATIONS # # # # #
@@ -277,7 +343,7 @@ class Slice:
         #  # # # # ----------------- # # # #  #
 
         preadder_sq2_23 = a_aligned_sq2_23 + d_aligned_sq2_23
-        product_sq3_40 = preadder_sq2_23 * b_aligned_sq1_17
+        product_sq3_40 = preadder_sq2_23 * b_aligned_sq1_17 if not negate_product else -preadder_sq2_23 * b_aligned_sq1_17
         result_sq7_40 = product_sq3_40 + c_aligned_sq7_40 if not subtract_c else product_sq3_40 - c_aligned_sq7_40
 
         #  # # # # --------------- # # # #  #
@@ -292,97 +358,86 @@ class Slice:
 
         # Normalize the result
         if result_sq7_40 == 0:
-            return FakeFloat(value=0.0)
-
-        # Find the position of the most significant bit (MSB)
-        # This will be the greatest n at which the bit at index n and the bit at index n+1 are different
-        # We will use this to determine how much we need to shift the result to normalize it
-        msb_position = 46
-
-        while (result_sq7_40 >> msb_position) & 0x3 in [0x0, 0x3] and msb_position > 0:
-            msb_position -= 1
-
-        # The format of the output should be SQ1.23, so we need to shift the result such that the MSB is at bit 23
-        shift_amount = msb_position - 39
-
-        if debug:
-            print(f'Most significant bit was found at position {msb_position}, or an offset of {shift_amount} from the normalized position')
-
-        if shift_amount < 0:
-            if debug:
-                print(f'Shifting result left by {-shift_amount} bits to normalize to SQ1.40')
-            normalized_result_sq1_40 = result_sq7_40 << -shift_amount
-            normalized_exponent = result_exponent + shift_amount
+            result = FakeFloat(value=0.0)
 
         else:
+            # Find the position of the most significant bit (MSB)
+            # This will be the greatest n at which the bit at index n and the bit at index n+1 are different
+            # We will use this to determine how much we need to shift the result to normalize it
+            msb_position = 46
+
+            while (result_sq7_40 >> msb_position) & 0x3 in [0x0, 0x3] and msb_position > 0:
+                msb_position -= 1
+
+            # The format of the output should be SQ1.23, so we need to shift the result such that the MSB is at bit 23
+            shift_amount = msb_position - 39
+
             if debug:
-                print(f'Shifting result right by {shift_amount} bits to normalize to SQ1.40')
-            normalized_result_sq1_40 = result_sq7_40 >> shift_amount
-            normalized_exponent = result_exponent + shift_amount
+                print(f'Most significant bit was found at position {msb_position}, or an offset of {shift_amount} from the normalized position')
 
-        if debug:
-            print(f'Normalized result: 0x{(normalized_result_sq1_40>>40)&0xFFFFFF:06x}.{normalized_result_sq1_40&0xFFFFFFFFFF:010x}*2^{normalized_exponent}')
-            float_normalized_result = (float(normalized_result_sq1_40) / (1 << 40)) * np.pow(2.0, normalized_exponent)
-            print(f'Normalized result float equivalent: {float_normalized_result}')
+            if shift_amount < 0:
+                if debug:
+                    print(f'Shifting result left by {-shift_amount} bits to normalize to SQ1.40')
+                normalized_result_sq1_40 = result_sq7_40 << -shift_amount
+                normalized_exponent = result_exponent + shift_amount
 
-        normalized_result_sq1_23 = (normalized_result_sq1_40 >> 17) # Shift right by 17 to convert from SQ1.40 to SQ1.23
+            else:
+                if debug:
+                    print(f'Shifting result right by {shift_amount} bits to normalize to SQ1.40')
+                normalized_result_sq1_40 = result_sq7_40 >> shift_amount
+                normalized_exponent = result_exponent + shift_amount
 
-        if debug:
-            float_normalized_result_sq1_23 = (float(normalized_result_sq1_23) / (1 << 23)) * np.pow(2.0, normalized_exponent)
-            nrsq_int_bits = (normalized_result_sq1_23 >> 23) & 0x000000FF
-            nrsq_frac_bits = normalized_result_sq1_23 & 0x007FFFFF
-            print(f'Normalized result SQ1.23: 0x{nrsq_int_bits:02x}.{nrsq_frac_bits<<1:06x}*2^{normalized_exponent}')
-            print(f'SQ1_23 float equivalent: {float_normalized_result_sq1_23}')
+            if debug:
+                print(f'Normalized result: 0x{(normalized_result_sq1_40>>40)&0xFFFFFF:06x}.{normalized_result_sq1_40&0xFFFFFFFFFF:010x}*2^{normalized_exponent}')
+                float_normalized_result = (float(normalized_result_sq1_40) / (1 << 40)) * np.pow(2.0, normalized_exponent)
+                print(f'Normalized result float equivalent: {float_normalized_result}')
 
-        # Create a new FakeFloat with the normalized result
-        result = FakeFloat(signed_mantissa_bits=normalized_result_sq1_23, exponent=normalized_exponent)
+            normalized_result_sq1_23 = (normalized_result_sq1_40 >> 17) # Shift right by 17 to convert from SQ1.40 to SQ1.23
+
+            if debug:
+                float_normalized_result_sq1_23 = (float(normalized_result_sq1_23) / (1 << 23)) * np.pow(2.0, normalized_exponent)
+                nrsq_int_bits = (normalized_result_sq1_23 >> 23) & 0x000000FF
+                nrsq_frac_bits = normalized_result_sq1_23 & 0x007FFFFF
+                print(f'Normalized result SQ1.23: 0x{nrsq_int_bits:02x}.{nrsq_frac_bits<<1:06x}*2^{normalized_exponent}')
+                print(f'SQ1_23 float equivalent: {float_normalized_result_sq1_23}')
+
+            # Create a new FakeFloat with the normalized result
+            result = FakeFloat(signed_mantissa_bits=normalized_result_sq1_23, exponent=normalized_exponent)
 
         if dest is not None:
-            self._registers[dest] = result
+            if debug:
+                print(f'Storing result in register {dest}')
+            dest.value = result
 
         return result
 
 
-    def raw_add(self, reg1: int, reg2: int, dest: int|None = None) -> np.uint32:
-        if reg1 < 0 or reg1 >= len(self._registers):
-            raise IndexError("Register 1 index out of range.")
-        if reg2 < 0 or reg2 >= len(self._registers):
-            raise IndexError("Register 2 index out of range.")
-        if dest is not None and (dest < 0 or dest >= len(self._registers)):
-            raise IndexError("Destination register index out of range.")
-
+    def raw_add(self, reg1: Register, reg2: Register, dest: Register|None = None) -> np.uint32:
         # Adds the raw values in reg1 and reg2 and stores the result in dest
         # If dest is None, the result will be stored in the first available register
-        a = np.int32(self.read_register(reg1).raw_bits)
-        b = np.int32(self.read_register(reg2).raw_bits)
+        a = np.int32(reg1.value.raw_bits)
+        b = np.int32(reg2.value.raw_bits)
 
         result = np.uint32(a + b)
 
         result_ff = FakeFloat(signed_mantissa_bits=result & 0x00FFFFFF, exponent=(result >> 24) & 0xFF)
 
         if dest is not None:
-            self._registers[dest] = result_ff
+            dest.value = result_ff
 
         return result
 
-    def raw_sub(self, reg1: int, reg2: int, dest: int|None = None) -> np.uint32:
-        if reg1 < 0 or reg1 >= len(self._registers):
-            raise IndexError("Register 1 index out of range.")
-        if reg2 < 0 or reg2 >= len(self._registers):
-            raise IndexError("Register 2 index out of range.")
-        if dest is not None and (dest < 0 or dest >= len(self._registers)):
-            raise IndexError("Destination register index out of range.")
-
+    def raw_sub(self, reg1: Register, reg2: Register, dest: Register|None = None) -> np.uint32:
         # Subtracts the raw values in reg2 from reg1 and stores the result in dest
         # If dest is None, the result will be stored in the first available register
-        a = np.int32(self.read_register(reg1).raw_bits)
-        b = np.int32(self.read_register(reg2).raw_bits)
+        a = np.int32(reg1.value.raw_bits)
+        b = np.int32(reg2.value.raw_bits)
 
         result = np.uint32(a - b)
 
         result_ff = FakeFloat(signed_mantissa_bits=result & 0x00FFFFFF, exponent=(result >> 24) & 0xFF)
 
         if dest is not None:
-            self._registers[dest] = result_ff
+           dest.value = result_ff
 
         return result
