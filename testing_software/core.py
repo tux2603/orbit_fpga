@@ -19,7 +19,7 @@ class FakeFloat:
             return
 
         if signed_mantissa_bits is None or exponent is None:
-            raise ValueError("Must provide either a float value or both signed_mantissa_bits and exponent.")
+            raise ValueError('Must provide either a float value or both signed_mantissa_bits and exponent.')
 
         self._raw_bits = (np.uint32(exponent) << 24) | (np.uint32(signed_mantissa_bits) & 0x00FFFFFF)
 
@@ -120,8 +120,9 @@ class FakeFloat:
 
 
 class Register:
-    def __init__(self, index: int, *, value: FakeFloat|None = None, shared_registers: list[Register]|None = None):
+    def __init__(self, index: int, name: str, *, value: FakeFloat|None = None, shared_registers: list[Register]|None = None):
         self._index = index
+        self._name = name
         self._value = value if value is not None else FakeFloat(value=0.0)
         self._is_valid = shared_registers is None # If this register is shared, it starts as invalid
         self._freed = False
@@ -130,6 +131,9 @@ class Register:
         # Make sure that all the shared registers know about this register
         for shared_register in self._shared_registers:
             shared_register.add_shared_register(self)
+
+    def __repr__(self):
+        return f'Register(index={self._index}, name=\'{self._name}\', value={self._value}, is_valid={self._is_valid}, freed={self._freed})'
 
     def free(self):
         # Remove the register from any shared registers and mark it as freed
@@ -149,17 +153,21 @@ class Register:
     @property
     def value(self) -> FakeFloat:
         if self._freed:
-            raise ValueError("Register has been freed and cannot be accessed.")
+            raise ValueError('Register has been freed and cannot be accessed.')
 
         if not self._is_valid:
-            raise ValueError("Register has been overwritten and is no longer valid.")
+            raise ValueError('Register has been overwritten and is no longer valid.')
 
         return self._value
+
+    @property
+    def name(self) -> str:
+        return self._name
 
     @value.setter
     def value(self, new_value: FakeFloat):
         if self._freed is True:
-            raise ValueError("Cannot set value of a freed register.")
+            raise ValueError('Cannot set value of a freed register.')
 
         for shared_register in self._shared_registers:
             shared_register._is_valid = False
@@ -173,7 +181,7 @@ class Register:
 
     def add_shared_register(self, shared_register: Register):
         if shared_register is self:
-            raise ValueError("A register cannot be shared with itself.")
+            raise ValueError('A register cannot be shared with itself.')
 
         if shared_register not in self._shared_registers:
             self._shared_registers.append(shared_register)
@@ -186,55 +194,62 @@ class Register:
 class Slice:
     def __init__(self):
         self._num_active_registers = 0
-        self._register_assignment_counts = [0 for _ in range(32)]
+        self._register_maps = [[] for _ in range(32)]
 
-    def reserve_register(self, *, index: int|None = None, initial_value: FakeFloat|None = None) -> Register:
+    def reserve_register(self, *, name: str, index: int|None = None, initial_value: FakeFloat|None = None) -> Register:
         if index is not None:
             if index < 0 or index >= len(self._register_assignment_counts):
-                raise IndexError("Register index out of range.")
-            if self._register_assignment_counts[index] > 0:
-                raise ValueError(f"Register {index} is already reserved.")
-            self._register_assignment_counts[index] += 1
+                raise IndexError('Register index out of range.')
+            if len(self._register_maps[index]) > 0:
+                raise ValueError(f'Register {index} is already reserved.')
+
+            new_register = Register(index=index, name=name, value=initial_value if initial_value is not None else FakeFloat(value=0.0))
+            self._register_maps[index].append(new_register)
             self._num_active_registers += 1
-            return Register(index=index, value=initial_value if initial_value is not None else FakeFloat(value=0.0))
+            return new_register
 
         # If no index is provided, find the first free register
-        for i in range(len(self._register_assignment_counts)):
-            if self._register_assignment_counts[i] == 0:
-                self._register_assignment_counts[i] += 1
+        for i in range(len(self._register_maps)):
+            if len(self._register_maps[i]) == 0:
+                new_register = Register(index=i, name=name, value=initial_value if initial_value is not None else FakeFloat(value=0.0))
+                self._register_maps[i].append(new_register)
                 self._num_active_registers += 1
-                return Register(index=i, value=initial_value if initial_value is not None else FakeFloat(value=0.0))
+                return new_register
 
-        raise RuntimeError("No free registers available.")
+        raise RuntimeError('No free registers available.')
 
-    def reuse_register(self, register: Register) -> Register:
+    def reuse_register(self, register: Register, name: str) -> Register:
         if register.is_freed:
-            raise ValueError("Cannot reuse a freed register.")
+            raise ValueError('Cannot reuse a freed register.')
         index = register.index
-        if index < 0 or index >= len(self._register_assignment_counts):
-            raise IndexError("Register index out of range.")
+        if index < 0 or index >= len(self._register_maps):
+            raise IndexError('Register index out of range.')
 
         shared_registers = register.shared_registers.copy()
         if register not in shared_registers:
             shared_registers.append(register)
 
-        self._register_assignment_counts[index] += 1
+        new_register = Register(index=index, name=name, value=register.value, shared_registers=shared_registers)
+        self._register_maps[index].append(new_register)
 
-        return Register(index=index, value=register.value, shared_registers=shared_registers)
+        return new_register
 
     def release_register(self, register: Register):
         if register.is_freed:
-            raise ValueError("Register is already freed.")
+            raise ValueError('Register is already freed.')
         index = register.index
-        if index < 0 or index >= len(self._register_assignment_counts):
-            raise IndexError("Register index out of range.")
+        if index < 0 or index >= len(self._register_maps):
+            raise IndexError('Register index out of range.')
 
-        self._register_assignment_counts[index] -= 1
+        if register not in self._register_maps[index]:
+            raise ValueError('Register is not currently reserved at this index.')
 
-        if self._register_assignment_counts[index] < 0:
-            raise ValueError(f"Register {index} has been released more times than it was reserved.")
+        self._register_maps[index].remove(register)
 
-        if self._register_assignment_counts[index] == 0:
+        if len(self._register_maps[index]) < 0:
+            raise ValueError('How the heck did you manage this')
+
+        if len(self._register_maps[index]) == 0:
             self._num_active_registers -= 1
 
         register.free()
@@ -247,9 +262,24 @@ class Slice:
     def active_registers(self) -> int:
         return self._num_active_registers
 
+    def print_registers(self):
+        # Print the active registers in a quasi-yaml format
+        print('Active Registers:')
+        for i, regs in enumerate(self._register_maps):
+            if len(regs) > 0:
+                print(f'  Register {i}:')
+                for reg in regs:
+                    print(f'    - Name: {reg.name}, Value: {reg.value}, Valid: {reg._is_valid}, Freed: {reg._freed}')
+
+            else:
+                print(f'  Register {i}: Free')
+
     def operate(self, a: FakeFloat|Register, b: FakeFloat|Register,
         c: FakeFloat|Register|None = None, d: FakeFloat|Register|None = None,
         debug: bool = False, dest: Register|None = None, negate_product = False, subtract_c = False) -> FakeFloat:
+
+        if negate_product and subtract_c:
+            raise ValueError('Cannot negate product and subtract c at the same time (maybe. I need to read the DSP48E1 documentation over again')
 
         # If we're using register indexes, fetch them now
         if isinstance(a, Register):
@@ -281,7 +311,7 @@ class Slice:
         result_exponent = max(product_exponent, c.exponent if c is not None else product_exponent)
 
         if debug:
-            print(f'Exponents: a={a.exponent}, b={b.exponent}, c={c.exponent if c is not None else "None"}, d={d.exponent if d is not None else "None"}')
+            print(f'Exponents: a={a.exponent}, b={b.exponent}, c={c.exponent if c is not None else 'None'}, d={d.exponent if d is not None else 'None'}')
 
         # Read in the mantissas and convert them to the input types
         a_fixed_sq2_23 = np.int64(a.signed_mantissa_bits)
