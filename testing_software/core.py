@@ -1,7 +1,8 @@
-import enum
-from subprocess import BELOW_NORMAL_PRIORITY_CLASS
-from math import prod
+
+from __future__ import annotations
+
 import numpy as np
+
 
 class FakeFloat:
     def __init__(self, *, value: float|int|None = None,
@@ -120,7 +121,7 @@ class FakeFloat:
 
 
 class Register:
-    def __init__(self, index: int, name: str, *, value: FakeFloat|None = None, shared_registers: list[Register]|None = None):
+    def __init__(self, index: int, name: str, *, value: FakeFloat|None = None, shared_registers: list['Register']|None = None):
         self._index = index
         self._name = name
         self._value = value if value is not None else FakeFloat(value=0.0)
@@ -147,16 +148,20 @@ class Register:
         return self._index
 
     @property
+    def is_valid(self) -> bool:
+        return self._is_valid
+
+    @property
     def is_freed(self) -> bool:
         return self._freed
 
     @property
     def value(self) -> FakeFloat:
         if self._freed:
-            raise ValueError('Register has been freed and cannot be accessed.')
+            raise ValueError(f'Register \'{self}\' has been freed and cannot be accessed.')
 
         if not self._is_valid:
-            raise ValueError('Register has been overwritten and is no longer valid.')
+            raise ValueError(f'Register \'{self}\' has been overwritten and is no longer valid.')
 
         return self._value
 
@@ -176,17 +181,17 @@ class Register:
         self._value = new_value
 
     @property
-    def shared_registers(self) -> list[Register]:
+    def shared_registers(self) -> list['Register']:
         return self._shared_registers
 
-    def add_shared_register(self, shared_register: Register):
+    def add_shared_register(self, shared_register: 'Register'):
         if shared_register is self:
             raise ValueError('A register cannot be shared with itself.')
 
         if shared_register not in self._shared_registers:
             self._shared_registers.append(shared_register)
 
-    def remove_shared_register(self, shared_register: Register):
+    def remove_shared_register(self, shared_register: 'Register'):
         if shared_register in self._shared_registers:
             self._shared_registers.remove(shared_register)
 
@@ -267,12 +272,16 @@ class Slice:
 
     def print_registers(self):
         # Print the active registers in a quasi-yaml format
-        print('Active Registers:')
+        print(f'\nA total of {self.free_registers} register{'s are' if self.free_registers != 1 else ' is'} free')
+        print('Current Register Assignments:')
         for i, regs in enumerate(self._register_maps):
             if len(regs) > 0:
                 print(f'  Register {i}:')
                 for reg in regs:
-                    print(f'    - Name: {reg.name}, Value: {reg.value}, Valid: {reg._is_valid}, Freed: {reg._freed}')
+                    if reg.is_valid and not reg.is_freed:
+                        print(f'    - Name: {reg.name}, Value: {reg.value}, Valid: {reg._is_valid}, Freed: {reg._freed}')
+                    else:
+                        print(f'    - Name: {reg.name}, Value: N/A, Valid: {reg._is_valid}, Freed: {reg._freed}')
 
             else:
                 print(f'  Register {i}: Free')

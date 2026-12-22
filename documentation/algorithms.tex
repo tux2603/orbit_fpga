@@ -192,7 +192,7 @@ float atan2(floay y, float x) {
 
     s = z * z;
 
-    intermediate = z * (C1 + z*(C3 + z*(C5 + z*(C7 + z*C9))));
+    intermediate = s * (C1 + s*(C3 + s*(C5 + s*(C7 + s*C9))));
 
     switch (octant) {
         case 0: result = intermediate; break;
@@ -309,8 +309,8 @@ void orbit_algorithm(float *input, float *output) {
     h_sign = -ys * h_hatx + xs * h_haty + diag_z * h_hatz;                              // ACTIVE REGISTERS: ys, h_hatx, xs, h_haty, diag_z, h_hatz, p1p_hatx, p0p_hatx, p1p_haty, p0p_haty, p0_mag, p1_mag, tof, p0_inv_mag, p1_inv_mag, lan (16)
 
     // Figure out the chord length and the semi-perimeter
-    dx = p1p_hatx - p0p_hatx;                                                           // ACTIVE REGISTERS: p1p_hatx, p0p_hatx, p1p_haty, p0p_haty, p0_mag, p1_mag, h_sign, tof, p0_inv_mag, p1_inv_mag, lan (11)
-    dy = p1p_haty - p0p_haty;                                                           // ACTIVE REGISTERS: p1p_haty, p0p_haty, dx, p0_mag, p1_mag, h_sign, tof, p0p_hatx, p0_inv_mag, p1p_hatx, p1_inv_mag, lan (12)
+    dx = p1p_x - p0p_x;                                                           // ACTIVE REGISTERS: p1p_hatx, p0p_hatx, p1p_haty, p0p_haty, p0_mag, p1_mag, h_sign, tof, p0_inv_mag, p1_inv_mag, lan (11)
+    dy = p1p_y - p0p_y;                                                           // ACTIVE REGISTERS: p1p_haty, p0p_haty, dx, p0_mag, p1_mag, h_sign, tof, p0p_hatx, p0_inv_mag, p1p_hatx, p1_inv_mag, lan (12)
     chord_squared = dx * dx + dy * dy;                                                  // ACTIVE REGISTERS: dx, dy, p0_mag, p1_mag, h_sign, tof, p0p_haty, p0p_hatx, p0_inv_mag, p1p_haty, p1p_hatx, p1_inv_mag, lan (13)
     chord_inv_sqrt = inv_sqrt(chord_squared);                                           // ACTIVE REGISTERS: chord_squared, p0_mag, p1_mag, h_sign, tof, p0p_haty, p0p_hatx, p0_inv_mag, p1p_haty, p1p_hatx, p1_inv_mag, lan (12) +(inv_sqrt)
     chord = chord_squared * chord_inv_sqrt;                                             // ACTIVE REGISTERS: chord_squared, chord_inv_sqrt, p0_mag, p1_mag, h_sign, tof, p0p_haty, p0p_hatx, p0_inv_mag, p1p_haty, p1p_hatx, p1_inv_mag, lan (13)
@@ -356,7 +356,6 @@ void orbit_algorithm(float *input, float *output) {
         * (psi_x1 * inv_sqrt_min_x1_squared - x1 + lambda * y_x1);                      // ACTIVE REGISTERS: inv_sqrt_min_x1_squared, psi_x1, T, x1, x0, f_x0, lambda_squared, lambda, semiperimeter, p0_mag, p1_mag, chord_inv, p0p_haty, h_sign, p0p_hatx, p0_inv_mag, p1p_haty, p1p_hatx, p1_inv_mag, lan (21)
     f_x1 = T_x1 - T;                                                                    // ACTIVE REGISTERS: T_x1, T, x1, x0, f_x0, lambda_squared, lambda, semiperimeter, p0_mag, p1_mag, chord_inv, p0p_haty, h_sign, p0p_hatx, p0_inv_mag, p1p_haty, p1p_hatx, p1_inv_mag, lan (20)
 
-    // This should probably be a LFSR for fast counting?
     i = 0;                                                                              // ACTIVE REGISTERS: (global, it doesn't count towards the active register count)
 
     // Iterations! Yay!
@@ -401,7 +400,8 @@ void orbit_algorithm(float *input, float *output) {
     v0x = v0_radial * p0p_hatx + v0_tangent * (-p0p_haty * h_sign);                     // ACTIVE REGISTERS: v0_radial, p0p_hatx, v0_tangent, t0_hatx, p0p_haty, t0_haty, p0_inv_mag, p0_mag, p1p_haty, h_sign, p1p_hatx, gamma, lambda, y_final, x_final, rho, p1_inv_mag, sigma, p1_mag, lan (20)
     v0y = v0_radial * p0p_haty + v0_tangent * (p0p_hatx * h_sign);                      // ACTIVE REGISTERS: v0_radial, p0p_haty, v0_tangent, t0_haty, p0_inv_mag, p0p_hatx, v0x, p0_mag, p1p_haty, h_sign, p1p_hatx, gamma, lambda, y_final, x_final, rho, p1_inv_mag, sigma, p1_mag, lan (20)
     v0_mag_squared = v0_radial * v0_radial + v0_tangent * v0_tangent;                   // ACTIVE REGISTERS: v0_radial, v0_tangent, p0_inv_mag, p0p_hatx, v0x, p0p_haty, v0y, p0_mag, p1p_haty, h_sign, p1p_hatx, gamma, lambda, y_final, x_final, rho, p1_inv_mag, sigma, p1_mag, lan (20)
-    p0p_scale = (v0_mag_squared - MU * p0_inv_mag) * MU_INV;                            // ACTIVE REGISTERS: v0_mag_squared, p0_inv_mag, p0p_hatx, v0x, p0p_haty, v0y, p0_mag, p1p_haty, h_sign, p1p_hatx, gamma, lambda, y_final, x_final, rho, p1_inv_mag, sigma, p1_mag, lan (19)
+
+    p0p_scale = v0_mag_squared * MU_INV - p0_inv_mag;                            // ACTIVE REGISTERS: v0_mag_squared, p0_inv_mag, p0p_hatx, v0x, p0p_haty, v0y, p0_mag, p1p_haty, h_sign, p1p_hatx, gamma, lambda, y_final, x_final, rho, p1_inv_mag, sigma, p1_mag, lan (19)
     v0_scale = (p0p_hatx * v0x + p0p_haty * v0y) * MU_INV;                              // ACTIVE REGISTERS: p0p_hatx, v0x, p0p_scale, p0p_haty, v0y, p0_mag, v0_mag_squared, p1p_haty, h_sign, p1p_hatx, gamma, lambda, y_final, x_final, rho, p1_inv_mag, sigma, p1_mag, lan (19)
     e0x = p0p_scale * p0p_hatx - v0_scale * v0x;                                        // ACTIVE REGISTERS: p0p_scale, p0p_hatx, v0_scale, v0x, p0p_haty, v0y, p0_mag, v0_mag_squared, p1p_haty, h_sign, p1p_hatx, gamma, lambda, y_final, x_final, rho, p1_inv_mag, sigma, p1_mag, lan (20)
     e0y = p0p_scale * p0p_haty - v0_scale * v0y;                                        // ACTIVE REGISTERS: p0p_scale, p0p_haty, v0_scale, v0y, p0_mag, v0_mag_squared, p1p_haty, h_sign, p1p_hatx, gamma, lambda, y_final, x_final, rho, p1_inv_mag, sigma, p1_mag, e0x, lan (20)
@@ -415,7 +415,8 @@ void orbit_algorithm(float *input, float *output) {
     v1x = v1_radial * p1p_hatx + v1_tangent * (-p1p_haty * h_sign);                     // ACTIVE REGISTERS: v1_radial, p1p_hatx, v1_tangent, t1_hatx, p1p_haty, t1_haty, p1_inv_mag, p1_mag, a0, e0x, e0y, lan (12)
     v1y = v1_radial * p1p_haty + v1_tangent * (p1p_hatx * h_sign);                      // ACTIVE REGISTERS: v1_radial, p1p_haty, v1_tangent, t1_haty, p1_inv_mag, p1p_hatx, v1x, p1_mag, a0, e0x, e0y, lan (12)
     v1_mag_squared = v1_radial * v1_radial + v1_tangent * v1_tangent;                   // ACTIVE REGISTERS: v1_radial, v1_tangent, p1_inv_mag, p1p_hatx, v1x, p1p_haty, v1y, p1_mag, a0, e0x, e0y, lan (12)
-    p1p_scale = (v1_mag_squared - MU * p1_inv_mag) * MU_INV;                            // ACTIVE REGISTERS: v1_mag_squared, p1_inv_mag, p1p_hatx, v1x, p1p_haty, v1y, p1_mag, a0, e0x, e0y, lan (11)
+
+    p1p_scale = v1_mag_squared MU_INV - p1_inv_mag;                            // ACTIVE REGISTERS: v1_mag_squared, p1_inv_mag, p1p_hatx, v1x, p1p_haty, v1y, p1_mag, a0, e0x, e0y, lan (11)
     v1_scale = (p1p_hatx * v1x + p1p_haty * v1y) * MU_INV;                              // ACTIVE REGISTERS: p1p_hatx, v1x, p1p_haty, v1y, p1p_scale, v1_mag_squared, p1_mag, a0, e0x, e0y, lan (11)
     e1x = p1p_scale * p1p_hatx - v1_scale * v1x;                                        // ACTIVE REGISTERS: p1p_scale, p1p_hatx, v1_scale, v1x, p1p_haty, v1y, v1_mag_squared, p1_mag, a0, e0x, e0y, lan (12)
     e1y = p1p_scale * p1p_haty - v1_scale * v1y;                                        // ACTIVE REGISTERS: p1p_scale, p1p_haty, v1_scale, v1y, v1_mag_squared, p1_mag, a0, e0x, e1x, e0y, lan (11)
