@@ -216,6 +216,9 @@ class Slice:
                 self._num_active_registers += 1
                 return new_register
 
+        print('Slice register mappings:')
+        self.print_registers()
+
         raise RuntimeError('No free registers available.')
 
     def reuse_register(self, register: Register, name: str) -> Register:

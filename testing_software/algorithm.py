@@ -9,6 +9,8 @@ import numpy as np
 PERCENT_ERROR_TOLERANCE = 0.01
 ZERO_ERROR_TOLERANCE = 1e-9
 INV_SQRT_MAGIC_NUM = 0x005BAD43 # Found through optimization and testing
+MAX_ITERATIONS = 100
+ITERATION_TOLERANCE = 1e-5
 
 def check_value(slice, expected, reg, description):
     result = float(reg.value)
@@ -22,6 +24,7 @@ def check_value(slice, expected, reg, description):
             f'{description} calculation is incorrect. Expected {expected}, got {result}')
 
 
+# ~10 cycles?
 def inv_sqrt(slice: Slice, r_input: Register, r_output: Register):
     # Calculates the inverse square root of the value in r_input and stores it in r_output
     # Uses the Newton-Raphson method for inverse square root
@@ -57,7 +60,7 @@ def inv_sqrt(slice: Slice, r_input: Register, r_output: Register):
 
     slice.release_register(r_work)
 
-
+# ~12 cycles?
 def inv(slice: Slice, r_source: Register, r_output: Register):
     # TODO: check to see if the input source needs to be normalized before calculating the inverse
     ff_neg_32_17ths = FakeFloat(value=-32/17)
@@ -78,6 +81,7 @@ def inv(slice: Slice, r_source: Register, r_output: Register):
     slice.release_register(r_work)
 
 
+# ???? cycles
 def atan2(slice: Slice, r_y: Register, r_x: Register, r_output: Register):
     # TODO: implement this correctly in hardware
     # Calculates the arctangent of y/x and stores it in r_output
@@ -87,49 +91,41 @@ def atan2(slice: Slice, r_y: Register, r_x: Register, r_output: Register):
     angle_ff = FakeFloat(value=angle)
     r_output.value = angle_ff
 
-
+# 
 def f_x(slice: Slice, r_x: Register, r_lambda: Register, r_lambda_squared: Register, r_t: Register, r_dest: Register):
     # Calculates the value of the optimization function at x and stores it in r_dest. Requires lambda and lambda squared to be pre-calculated
     # TODO: we might need to be a bit more strategic about the allocation/release of registers here to avoid running out of registers
-    try:
-        r_zeta = slice.reserve_register(name='zeta')
-        r_zeta_inv_sqrt = slice.reserve_register(name='1/sqrt(zeta)')
-        slice.operate(a=r_x, b=r_x, c=FakeFloat(value=1.0), dest=r_zeta, negate_product=True) # zeta = 1 - x^2
-        inv_sqrt(slice, r_zeta, r_zeta_inv_sqrt) # zeta_inv_sqrt = 1/sqrt(zeta)
-        r_y_squared = slice.reserve_register(name='y^2')
-        slice.operate(a=r_lambda_squared, b=r_zeta, c=FakeFloat(value=1.0), dest=r_y_squared, negate_product=True)
-        r_y_inv = slice.reserve_register(name='1/y')
-        inv_sqrt(slice, r_y_squared, r_y_inv) # y_inv = 1/sqrt(y_squared)
-        r_y = slice.reserve_register(name='y')
-        slice.operate(a=r_y_squared, b=r_y_inv, dest=r_y) # y = y/sqrt(y_squared)
-        slice.release_register(r_y_inv)
-        slice.release_register(r_y_squared)
-        r_psi_tan2y = slice.reserve_register(name='psi_tan2.y')
-        slice.operate(a=r_x, b=r_lambda, c=r_y, dest=r_psi_tan2y, negate_product=True) # y - lambda * x
-        slice.operate(a=r_psi_tan2y, b=r_zeta, dest=r_psi_tan2y) # (y - lambda * x) * zeta
-        slice.release_register(r_zeta)
-        slice.operate(a=r_psi_tan2y, b=r_zeta_inv_sqrt, dest=r_psi_tan2y) # (y - lambda * x) * sqrt(zeta)
-        r_psi_tan2x = slice.reserve_register(name='psi_tan2.x')
-        slice.operate(a=r_x, b=r_y, dest=r_psi_tan2x) # x * y
-        slice.operate(a=r_zeta_inv_sqrt, b=r_lambda, c=r_psi_tan2x, dest=r_psi_tan2x) # lambda / sqrt(zeta) + x * y
-        r_psi = slice.reserve_register(name='psi')
-        atan2(slice, r_y=r_psi_tan2y, r_x=r_psi_tan2x, r_output=r_psi)
-        slice.release_register(r_psi_tan2y)
-        slice.release_register(r_psi_tan2x)
-        slice.operate(a=r_y, b=r_lambda, c=r_x, dest=r_dest, subtract_c=True) # lambda * y - x
-        slice.release_register(r_y)
-        slice.operate(a=r_zeta_inv_sqrt, b=r_psi, c=r_dest, dest=r_dest) # psi / sqrt(zeta) + lambda * y - x
-        slice.operate(a=r_dest, b=r_zeta_inv_sqrt, dest=r_dest) # (psi / sqrt(zeta) + lambda * y - x) / sqrt(zeta)
-        slice.operate(a=r_dest, b=r_zeta_inv_sqrt, c=r_t, dest=r_dest, subtract_c=True) # (psi / sqrt(zeta) + lambda * y - x) / zeta - T
-        slice.release_register(r_zeta_inv_sqrt)
-        slice.release_register(r_psi)
-    except RuntimeError as e:
-        print(f'Error in f_x: {e}')
-        print('Slice register mappings:')
-        slice.print_registers()
-        # re-raise the exception to propagate it up the call stack
-        raise e
-
+    r_zeta = slice.reserve_register(name='zeta')
+    r_zeta_inv_sqrt = slice.reserve_register(name='1/sqrt(zeta)')
+    slice.operate(a=r_x, b=r_x, c=FakeFloat(value=1.0), dest=r_zeta, negate_product=True) # zeta = 1 - x^2
+    inv_sqrt(slice, r_zeta, r_zeta_inv_sqrt) # zeta_inv_sqrt = 1/sqrt(zeta)
+    r_y_squared = slice.reserve_register(name='y^2')
+    slice.operate(a=r_lambda_squared, b=r_zeta, c=FakeFloat(value=1.0), dest=r_y_squared, negate_product=True)
+    r_y_inv = slice.reserve_register(name='1/y')
+    inv_sqrt(slice, r_y_squared, r_y_inv) # y_inv = 1/sqrt(y_squared)
+    r_y = slice.reserve_register(name='y')
+    slice.operate(a=r_y_squared, b=r_y_inv, dest=r_y) # y = y/sqrt(y_squared)
+    slice.release_register(r_y_inv)
+    slice.release_register(r_y_squared)
+    r_psi_tan2y = slice.reserve_register(name='psi_tan2.y')
+    slice.operate(a=r_x, b=r_lambda, c=r_y, dest=r_psi_tan2y, negate_product=True) # y - lambda * x
+    slice.operate(a=r_psi_tan2y, b=r_zeta, dest=r_psi_tan2y) # (y - lambda * x) * zeta
+    slice.release_register(r_zeta)
+    slice.operate(a=r_psi_tan2y, b=r_zeta_inv_sqrt, dest=r_psi_tan2y) # (y - lambda * x) * sqrt(zeta)
+    r_psi_tan2x = slice.reserve_register(name='psi_tan2.x')
+    slice.operate(a=r_x, b=r_y, dest=r_psi_tan2x) # x * y
+    slice.operate(a=r_zeta_inv_sqrt, b=r_lambda, c=r_psi_tan2x, dest=r_psi_tan2x) # lambda / sqrt(zeta) + x * y
+    r_psi = slice.reserve_register(name='psi')
+    atan2(slice, r_y=r_psi_tan2y, r_x=r_psi_tan2x, r_output=r_psi)
+    slice.release_register(r_psi_tan2y)
+    slice.release_register(r_psi_tan2x)
+    slice.operate(a=r_y, b=r_lambda, c=r_x, dest=r_dest, subtract_c=True) # lambda * y - x
+    slice.release_register(r_y)
+    slice.operate(a=r_zeta_inv_sqrt, b=r_psi, c=r_dest, dest=r_dest) # psi / sqrt(zeta) + lambda * y - x
+    slice.operate(a=r_dest, b=r_zeta_inv_sqrt, dest=r_dest) # (psi / sqrt(zeta) + lambda * y - x) / sqrt(zeta)
+    slice.operate(a=r_dest, b=r_zeta_inv_sqrt, c=r_t, dest=r_dest, subtract_c=True) # (psi / sqrt(zeta) + lambda * y - x) / zeta - T
+    slice.release_register(r_zeta_inv_sqrt)
+    slice.release_register(r_psi)
 
 
 
@@ -139,9 +135,11 @@ def determine_orbit(slice: Slice):
     p0x, p0y, p0z = (FakeFloat(value=i) for i in (500e3, 500e3, 80e3))
     p1x, p1y, p1z = (FakeFloat(value=i) for i in (-600e3, 400e3, 0e3))
     tof = FakeFloat(value=500)
-    mu = FakeFloat(value=3.5316e12)
-    two_mu = FakeFloat(value=2*3.5316e12)
-    inv_mu = FakeFloat(value=1/3.5316e12)
+    MU_KERBIN = 3.5316e12
+    mu = FakeFloat(value=MU_KERBIN)
+    two_mu = FakeFloat(value=2*MU_KERBIN)
+    inv_mu = FakeFloat(value=1/MU_KERBIN)
+    half_mu = FakeFloat(value=MU_KERBIN/2)
 
     # Load the values
     r_p0x = slice.reserve_register(initial_value=p0x, name='p0.x')
@@ -436,6 +434,10 @@ def determine_orbit(slice: Slice):
     p1p_x = float(r_p1p_x.value)
     p1p_y = float(r_p1p_y.value)
 
+    # TODO: do we need to find the sign of h here?
+    slice.release_register(r_h_hat_x)
+    slice.release_register(r_h_hat_y)
+    slice.release_register(r_h_hat_z)
 
     # Find the chord and the semi-perimeter of the triangle formed by p0p and p1p
     r_dx = slice.reserve_register(name='dx')
@@ -458,6 +460,7 @@ def determine_orbit(slice: Slice):
     check_value(slice, 1 / ((p1p_x - p0p_x)**2 + (p1p_y - p0p_y)**2)**0.5, r_chord_inv, 'inv chord')
     chord = float(r_chord.value)
 
+
     r_semiperimeter = slice.reserve_register(name='semiperimeter')
     r_semiperimeter_inv = slice.reserve_register(name='1/semiperimeter')
     slice.operate(a=r_chord, b=FakeFloat(value=1.0), c=r_p0_mag, dest=r_semiperimeter)  # chord + p0_mag
@@ -467,7 +470,7 @@ def determine_orbit(slice: Slice):
     check_value(slice, (chord + float(r_p0_mag.value) + float(r_p1_mag.value)) / 2, r_semiperimeter, 'semiperimeter')
     check_value(slice, 2 / (chord + float(r_p0_mag.value) + float(r_p1_mag.value)), r_semiperimeter_inv, 'inv semiperimeter')
     semiperimeter = float(r_semiperimeter.value)
-    inv_semiperimeter = float(r_semiperimeter_inv.value)
+
 
 
     # Find lambda
@@ -479,6 +482,7 @@ def determine_orbit(slice: Slice):
     inv_sqrt(slice, r_lambda_squared, r_lambda_inv)
     slice.operate(a=r_lambda_squared, b=r_lambda_inv, dest=r_lambda)  # sqrt(1 - chord / semiperimeter)
     slice.release_register(r_lambda_inv)
+    slice.release_register(r_chord)
     check_value(slice, (1 - chord / semiperimeter)**0.5, r_lambda, 'lambda')
     check_value(slice, 1 - chord / semiperimeter, r_lambda_squared, 'lambda squared')
     lambda_val = float(r_lambda.value)
@@ -496,6 +500,7 @@ def determine_orbit(slice: Slice):
     slice.operate(a=r_t, b=r_tof, dest=r_t)
     inv(slice, r_t, r_t_inv)
     slice.release_register(r_t_squared)
+    slice.release_register(r_semiperimeter_inv)
     check_value(slice, (2 * mu.value / semiperimeter**3)**0.5 * tof.value, r_t, 't')
     t = float(r_t.value)
 
@@ -539,6 +544,105 @@ def determine_orbit(slice: Slice):
     psi_x1 = np.arctan2(psi_x1_tan2y, psi_x1_tan2x)
     t_x1 = (psi_x1 / (zeta_x1**0.5) - x1 + lambda_val * y_x1) / zeta_x1
     check_value(slice, t_x1 - t, r_f_x1, 'f(x1)')
+    f_x0 = float(r_f_x0.value)
+    f_x1 = float(r_f_x1.value)
+
+    num_iterations = 0
+
+    while num_iterations < MAX_ITERATIONS and abs(f_x1) > ITERATION_TOLERANCE:
+        print(f'Iteration {num_iterations}')
+        r_x_new = slice.reserve_register(name='x_new')
+        r_f_x_new = slice.reserve_register(name='f(x_new)')
+
+        # Use the secant method to find the next guess for x
+        slice.operate(a=r_f_x1, b=FakeFloat(value=-1.0), c=r_f_x0, dest=r_x_new)
+        r_temp = slice.reserve_register(name='temp')
+        inv(slice, r_x_new, r_temp)
+        slice.operate(a=r_f_x1, b=r_temp, dest=r_x_new)
+        slice.operate(a=r_x0, b=FakeFloat(value=-1.0), c=r_x1, dest=r_temp)
+        slice.operate(a=r_x_new, b=r_temp, c=r_x1, dest=r_x_new)
+        slice.release_register(r_temp)
+        print(f'\tx0 = {x0}, f(x0) = {f_x0}')
+        print(f'\tx1 = {x1}, f(x1) = {f_x1}')
+        check_value(slice, x1 - f_x1 * (x1 - x0) / (f_x1 - f_x0), r_x_new, 'x_new')
+
+        # Get the f value for the new x
+        f_x(slice, r_x=r_x_new, r_lambda=r_lambda, r_lambda_squared=r_lambda_squared, r_t=r_t, r_dest=r_f_x_new)
+        zeta_x_new = (1 - float(r_x_new.value)**2)
+        y_x_new = (1 - lambda_val**2 * zeta_x_new)**0.5
+        psi_x_new_tan2x = (y_x_new - lambda_val * float(r_x_new.value)) / zeta_x_new**0.5
+        psi_x_new_tan2y = float(r_x_new.value) * y_x_new - lambda_val * zeta_x_new
+        psi_x_new = np.arctan2(psi_x_new_tan2y, psi_x_new_tan2x)
+        t_x_new = (psi_x_new / (zeta_x_new**0.5) - float(r_x_new.value) + lambda_val * y_x_new) / zeta_x_new
+        check_value(slice, t_x_new - t, r_f_x_new, 'f(x_new)')
+
+        # Copy the new values into the old values for the next iteration
+        # TODO: Should we be able to just copy these directly?
+        slice.operate(a=r_x1, b=FakeFloat(value=1.0), dest=r_x0)  # x0 = x1
+        slice.operate(a=r_f_x1, b=FakeFloat(value=1.0), dest=r_f_x0)  # f_x0 = f_x1
+        slice.operate(a=r_x_new, b=FakeFloat(value=1.0), dest=r_x1)  # x1 = x_new
+        slice.operate(a=r_f_x_new, b=FakeFloat(value=1.0), dest=r_f_x1)  # f_x1 = f_x_new
+        x0, f_x0 = float(r_x0.value), float(r_f_x0.value)
+        x1, f_x1 = float(r_x1.value), float(r_f_x1.value)
+
+        slice.release_register(r_x_new)
+        slice.release_register(r_f_x_new)
+        num_iterations += 1
+
+
+    # Get the final value for x
+    r_x_final = slice.reserve_register(name='x_final')
+    slice.operate(a=r_x1, b=FakeFloat(value=1.0), dest=r_x_final)  # x_final = x1
+    check_value(slice, x1, r_x_final, 'x_final') # Mostly a formality
+    slice.release_register(r_x0)
+    slice.release_register(r_x1)
+    slice.release_register(r_f_x0)
+    slice.release_register(r_f_x1)
+
+    # Calculate the matching final value for y
+    r_y_final = slice.reserve_register(name='y_final')
+    r_y_final_squared = slice.reserve_register(name='y_final^2')
+    r_y_final_inv = slice.reserve_register(name='1/y_final')
+    slice.operate(a=r_x_final, b=r_x_final, c=FakeFloat(value=1.0), dest=r_y_final_squared, negate_product=True)  # 1 - x_final^2
+    slice.operate(a=r_y_final_squared, b=r_lambda_squared, c=FakeFloat(value=1.0), dest=r_y_final_squared, negate_product=True)  # 1 - lambda^2 * (1 - x_final^2)
+    inv_sqrt(slice, r_y_final_squared, r_y_final_inv)
+    slice.operate(a=r_y_final_squared, b=r_y_final_inv, dest=r_y_final)  # sqrt(1 - lambda^2 * (1 - x_final^2))
+    check_value(slice, (1 - lambda_val**2 * (1 - x1**2))**0.5, r_y_final, 'y_final')
+    slice.release_register(r_y_final_squared)
+    slice.release_register(r_y_final_inv)
+    slice.release_register(r_lambda_squared)
+
+
+    # Find partial terms for calculating the velocities
+    r_gamma = slice.reserve_register(name='gamma')
+    r_gamma_squared = slice.reserve_register(name='gamma^2')
+    r_gamma_inv = slice.reserve_register(name='1/gamma')
+    slice.operate(a=r_semiperimeter, b=half_mu, dest=r_gamma_squared)
+    inv_sqrt(slice, r_gamma_squared, r_gamma_inv)
+    slice.operate(a=r_gamma_squared, b=r_gamma_inv, dest=r_gamma)
+    slice.release_register(r_semiperimeter)
+    slice.release_register(r_gamma_squared)
+    slice.release_register(r_gamma_inv)
+    check_value(slice, (0.5 * MU_KERBIN * semiperimeter)**0.5, r_gamma, 'gamma')
+    gamma = float(r_gamma.value)
+
+    r_rho = slice.reserve_register(name='rho')
+    slice.operate(a=r_p1_mag, b=FakeFloat(value=-1.0), c=r_p0_mag, dest=r_rho)  # p1_mag - p0_mag
+    slice.operate(a=r_rho, b=r_chord_inv, dest=r_rho) # rho = (p1_mag - p0_mag) / chord
+    slice.release_register(r_chord_inv)
+    check_value(slice, (float(r_p0_mag.value) - float(r_p1_mag.value)) / chord, r_rho, 'rho')
+    rho = float(r_rho.value)
+
+    r_sigma = slice.reserve_register(name='sigma')
+    r_sigma_squared = slice.reserve_register(name='sigma^2')
+    r_sigma_inv = slice.reserve_register(name='1/sigma')
+    slice.operate(a=r_rho, b=r_rho, c=FakeFloat(value=1.0), dest=r_sigma_squared, negate_product=True) # 1 - rho^2
+    inv_sqrt(slice, r_sigma_squared, r_sigma_inv)
+    slice.operate(a=r_sigma_squared, b=r_sigma_inv, dest=r_sigma)
+    slice.release_register(r_sigma_squared)
+    slice.release_register(r_sigma_inv)
+    check_value(slice, (1 - rho**2)**0.5, r_sigma, 'sigma')
+    sigma = float(r_sigma.value)
 
 
 
