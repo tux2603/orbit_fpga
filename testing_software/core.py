@@ -1,6 +1,3 @@
-
-from __future__ import annotations
-
 import numpy as np
 
 
@@ -121,7 +118,7 @@ class FakeFloat:
 
 
 class Register:
-    def __init__(self, index: int, name: str, *, value: FakeFloat|None = None, shared_registers: list['Register']|None = None):
+    def __init__(self, index: int, name: str, *, value: FakeFloat|None = None, shared_registers: list[Register]|None = None):
         self._index = index
         self._name = name
         self._value = value if value is not None else FakeFloat(value=0.0)
@@ -181,17 +178,17 @@ class Register:
         self._value = new_value
 
     @property
-    def shared_registers(self) -> list['Register']:
+    def shared_registers(self) -> list[Register]:
         return self._shared_registers
 
-    def add_shared_register(self, shared_register: 'Register'):
+    def add_shared_register(self, shared_register: Register):
         if shared_register is self:
             raise ValueError('A register cannot be shared with itself.')
 
         if shared_register not in self._shared_registers:
             self._shared_registers.append(shared_register)
 
-    def remove_shared_register(self, shared_register: 'Register'):
+    def remove_shared_register(self, shared_register: Register):
         if shared_register in self._shared_registers:
             self._shared_registers.remove(shared_register)
 
