@@ -1,3 +1,5 @@
+from sys import get_coroutine_origin_tracking_depth
+from numpy.matlib import r_
 
 from core import *
 import numpy as np
@@ -7,7 +9,7 @@ PERCENT_ERROR_TOLERANCE = 0.05
 ZERO_ERROR_TOLERANCE = 1e-9
 INV_SQRT_MAGIC_NUM = 0x005BAD43 # Found through optimization and testing
 MAX_ITERATIONS = 100
-ITERATION_TOLERANCE = 10e-6
+ITERATION_TOLERANCE = 1e-6
 
 def check_value(slice, expected, reg, description):
     result = float(reg.value)
@@ -148,6 +150,14 @@ def determine_orbit(slice: Slice):
     two_mu = FakeFloat(value=2*MU_KERBIN)
     inv_mu = FakeFloat(value=1/MU_KERBIN)
     half_mu = FakeFloat(value=MU_KERBIN/2)
+
+    # The expected values (according to Izzo's w/ double precision and secant approximation)
+    expected_a = 827057.289
+    expected_e = 0.1828260326
+    expected_i = 0.1148697225
+    expected_augp = 2.2073390840
+    expected_lan = -0.5880026035
+    expected_true_anomaly = -0.8326706358
 
     # Load the values
     r_p0x = slice.reserve_register(initial_value=p0x, name='p0.x')
@@ -788,6 +798,7 @@ def determine_orbit(slice: Slice):
     v0_y = float(r_v0_y.value)
     check_value(slice, v0_x**2 + v0_y**2, r_v0_mag_squared, '||v0||^2')
     v0_mag_squared = float(r_v0_mag_squared.value)
+    print(f'Speed at p0: {v0_mag_squared**0.5}')
     slice.release_register(r_v0_radial)
     slice.release_register(r_v0_transverse)
 
@@ -820,6 +831,7 @@ def determine_orbit(slice: Slice):
     v1_y = float(r_v1_y.value)
     check_value(slice, v1_x**2 + v1_y**2, r_v1_mag_squared, '||v1||^2')
     v1_mag_squared = float(r_v1_mag_squared.value)
+    print(f'Speed at p1: {v1_mag_squared**0.5}')
     slice.release_register(r_v1_radial)
     slice.release_register(r_v1_transverse)
 
@@ -833,6 +845,12 @@ def determine_orbit(slice: Slice):
     slice.release_register(r_rho)
     slice.release_register(r_lambda)
 
+    # Restore the values for r_p0p_x and r_p0p_y
+    r_p0p_x = slice.reserve_register(name='p0p.x')
+    r_p0p_y = slice.reserve_register(name='p0p.y')
+    slice.operate(a=r_p0p_hat_x, b=r_p0_mag, dest=r_p0p_x)
+    slice.operate(a=r_p0p_hat_y, b=r_p0_mag, dest=r_p0p_y)
+
     # Calculate the eccentricy and major axis estimates at the first point
     r_p0p_scale = slice.reserve_register(name='scaling factor for p0p')
     r_v0_scale = slice.reserve_register(name='scaling factor for v0')
@@ -842,17 +860,16 @@ def determine_orbit(slice: Slice):
     r_a0_denom_inv = slice.reserve_register(name='inverted a0 denominator')
     r_a0 = slice.reserve_register(name='a0')
     slice.operate(a=r_v0_mag_squared, b=inv_mu, c=r_inv_p0_magnitude, dest=r_p0p_scale, subtract_c=True)
-    slice.operate(a=r_p0p_hat_x, b=r_v0_x, dest=r_v0_scale)
-    slice.operate(a=r_p0p_hat_y, b=r_v0_y, c=r_v0_scale, dest=r_v0_scale)
-    slice.operate(a=r_v0_scale, b=r_p0_mag, dest=r_v0_scale)
+    slice.operate(a=r_p0p_x, b=r_v0_x, dest=r_v0_scale)
+    slice.operate(a=r_p0p_y, b=r_v0_y, c=r_v0_scale, dest=r_v0_scale)
     slice.operate(a=r_v0_scale, b=inv_mu, dest=r_v0_scale)
     check_value(slice, v0_mag_squared / MU_KERBIN - 1/p0_mag, r_p0p_scale, 'p0p scaling factor')
     check_value(slice, (p0p_x * v0_x + p0p_y * v0_y) / MU_KERBIN, r_v0_scale, 'v0 scaling factor')
     p0p_scale = float(r_p0p_scale.value)
     v0_scale = float(r_v0_scale.value)
-    slice.operate(a=r_p0p_scale, b=r_p0p_hat_x, dest=r_e0_x)
+    slice.operate(a=r_p0p_scale, b=r_p0p_x, dest=r_e0_x)
     slice.operate(a=r_v0_scale, b=r_v0_x, c=r_e0_x, dest=r_e0_x, negate_product=True)
-    slice.operate(a=r_p0p_scale, b=r_p0p_hat_y, dest=r_e0_y)
+    slice.operate(a=r_p0p_scale, b=r_p0p_y, dest=r_e0_y)
     slice.operate(a=r_v0_scale, b=r_v0_y, c=r_e0_y, dest=r_e0_y, negate_product=True)
     slice.operate(a=r_p0_mag, b=r_v0_mag_squared, c=two_mu, dest=r_a0_denom, negate_product=True)
     check_value(slice, 2 * MU_KERBIN - p0_mag * v0_mag_squared, r_a0_denom, 'a0 denom')
@@ -867,12 +884,22 @@ def determine_orbit(slice: Slice):
     slice.release_register(r_a0_denom_inv)
     slice.release_register(r_p0p_hat_x)
     slice.release_register(r_p0p_hat_y)
-    slice.release_register(r_p0_mag)
-    check_value(slice, p0p_scale * p0p_hat_x - v0_scale * v0_x, r_e0_x, 'Eccentricity vector x component')
-    check_value(slice, p0p_scale * p0p_hat_y - v0_scale * v0_y, r_e0_y, 'Eccentricity vector y component')
-    print(f'e1_x: {float(r_e0_x.value)}, e1_y: {float(r_e0_y.value)}')
+    # We will need these to calculate the true anomaly later
+    # slice.release_register(r_p0_mag)
+    # slice.release_register(r_p0p_x)
+    # slice.release_register(r_p0p_y)
+    check_value(slice, p0p_scale * p0p_x - v0_scale * v0_x, r_e0_x, 'Eccentricity vector x component')
+    check_value(slice, p0p_scale * p0p_y - v0_scale * v0_y, r_e0_y, 'Eccentricity vector y component')
+    print(f'e0_x: {float(r_e0_x.value)}, e0_y: {float(r_e0_y.value)}')
+    print(f'e0: {(float(r_e0_x.value)**2 + float(r_e0_y.value)**2)**0.5}')
     check_value(slice, MU_KERBIN * p0_mag / (2 * MU_KERBIN - p0_mag * v0_mag_squared), r_a0, 'Semi major axis')
 
+
+    # Recover the values for r_p1p_x and r_p1p_y
+    r_p1p_x = slice.reserve_register(name='p1p.x')
+    r_p1p_y = slice.reserve_register(name='p1p.y')
+    slice.operate(a=r_p1p_hat_x, b=r_p1_mag, dest=r_p1p_x)
+    slice.operate(a=r_p1p_hat_y, b=r_p1_mag, dest=r_p1p_y)
 
     # Calculate the eccentricity and semi major axis estimates for the second point
     r_p1p_scale = slice.reserve_register(name='scaling factor for p1p')
@@ -883,16 +910,16 @@ def determine_orbit(slice: Slice):
     r_a1_denom_inv = slice.reserve_register(name='inverted a1 denominator')
     r_a1 = slice.reserve_register(name='a1')
     slice.operate(a=r_v1_mag_squared, b=inv_mu, c=r_inv_p1_magnitude, dest=r_p1p_scale, subtract_c=True)
-    slice.operate(a=r_p1p_hat_x, b=r_v1_x, dest=r_v1_scale)
-    slice.operate(a=r_p1p_hat_y, b=r_v1_y, c=r_v1_scale, dest=r_v1_scale)
+    slice.operate(a=r_p1p_x, b=r_v1_x, dest=r_v1_scale)
+    slice.operate(a=r_p1p_y, b=r_v1_y, c=r_v1_scale, dest=r_v1_scale)
     slice.operate(a=r_v1_scale, b=inv_mu, dest=r_v1_scale)
     check_value(slice, v1_mag_squared / MU_KERBIN - 1/p1_mag, r_p1p_scale, 'p1p scaling factor')
-    check_value(slice, (p1p_hat_x * v1_x + p1p_hat_y * v1_y) / MU_KERBIN, r_v1_scale, 'v1 scaling factor')
+    check_value(slice, (p1p_x * v1_x + p1p_y * v1_y) / MU_KERBIN, r_v1_scale, 'v1 scaling factor')
     p1p_scale = float(r_p1p_scale.value)
     v1_scale = float(r_v1_scale.value)
-    slice.operate(a=r_p1p_scale, b=r_p1p_hat_x, dest=r_e1_x)
+    slice.operate(a=r_p1p_scale, b=r_p1p_x, dest=r_e1_x)
     slice.operate(a=r_v1_scale, b=r_v1_x, c=r_e1_x, dest=r_e1_x, negate_product=True)
-    slice.operate(a=r_p1p_scale, b=r_p1p_hat_y, dest=r_e1_y)
+    slice.operate(a=r_p1p_scale, b=r_p1p_y, dest=r_e1_y)
     slice.operate(a=r_v1_scale, b=r_v1_y, c=r_e1_y, dest=r_e1_y, negate_product=True)
     slice.operate(a=r_p1_mag, b=r_v1_mag_squared, c=two_mu, dest=r_a1_denom, negate_product=True)
     check_value(slice, 2 * MU_KERBIN - p1_mag * v1_mag_squared, r_a1_denom, 'a1 denom')
@@ -908,9 +935,12 @@ def determine_orbit(slice: Slice):
     slice.release_register(r_p1p_hat_x)
     slice.release_register(r_p1p_hat_y)
     slice.release_register(r_p1_mag)
-    check_value(slice, p1p_scale * p1p_hat_x - v1_scale * v1_x, r_e1_x, 'Eccentricity vector x component')
-    check_value(slice, p1p_scale * p1p_hat_y - v1_scale * v1_y, r_e1_y, 'Eccentricity vector y component')
+    slice.release_register(r_p1p_x)
+    slice.release_register(r_p1p_y)
+    check_value(slice, p1p_scale * p1p_x - v1_scale * v1_x, r_e1_x, 'Eccentricity vector x component')
+    check_value(slice, p1p_scale * p1p_y - v1_scale * v1_y, r_e1_y, 'Eccentricity vector y component')
     print(f'e1_x: {float(r_e1_x.value)}, e1_y: {float(r_e1_y.value)}')
+    print(f'e1: {(float(r_e1_x.value)**2 + float(r_e1_y.value)**2)**0.5}')
     check_value(slice, MU_KERBIN * p1_mag / (2 * MU_KERBIN - p1_mag * v1_mag_squared), r_a1, 'Semi major axis')
 
 
@@ -944,14 +974,46 @@ def determine_orbit(slice: Slice):
     slice.operate(a=r_e_y, b=r_e_y, c=r_e_squared, dest=r_e_squared)
     inv_sqrt(slice, r_e_squared, r_e_inv)
     slice.operate(a=r_e_squared, b=r_e_inv, dest=r_e)
-    slice.release_register(r_e_x)
-    slice.release_register(r_e_y)
     slice.release_register(r_e_squared)
     slice.release_register(r_e_inv)
+
+    # Find the true anomaly at the first point
+    r_pv_cross = slice.reserve_register(name='r x v')
+    r_pv_dot = slice.reserve_register(name='r . v')
+    r_k_sin_nu = slice.reserve_register(name='k sin(true anomaly)')
+    r_k_cos_nu = slice.reserve_register(name='k cos(true anomaly)')
+    r_nu = slice.reserve_register(name='true anomaly')
+    slice.operate(a=r_p0p_x, b=r_v0_y, dest=r_pv_cross)
+    slice.operate(a=r_p0p_y, b=r_v0_x, c=r_pv_cross, dest=r_pv_cross, negate_product=True)
+    slice.operate(a=r_p0p_x, b=r_v0_x, dest=r_pv_dot)
+    slice.operate(a=r_p0p_y, b=r_v0_y, c=r_pv_dot, dest=r_pv_dot)
+    check_value(slice, p0p_x * v0_y - p0p_y * v0_x, r_pv_cross, 'r x v')
+    check_value(slice, p0p_x * v0_x + p0p_y * v0_y, r_pv_dot, 'r . v')
+    slice.operate(a=r_pv_dot, b=r_pv_cross, dest=r_k_sin_nu)
+    slice.operate(a=r_pv_cross, b=r_pv_cross, dest=r_k_cos_nu)
+    slice.operate(a=r_p0_mag, b=mu, c=r_k_cos_nu, dest=r_k_cos_nu, negate_product=True)
+    check_value(slice, (p0p_x * v0_y - p0p_y * v0_x) * (p0p_x * v0_x + p0p_y * v0_y), r_k_sin_nu, 'k sin(true anomaly)')
+    check_value(slice, (p0p_x * v0_y - p0p_y * v0_x)**2 - p0_mag * MU_KERBIN, r_k_cos_nu, 'k cos(true anomaly)')
+    atan2(slice, r_k_sin_nu, r_k_cos_nu, r_nu)
+    check_value(slice, np.arctan2((p0p_x * v0_y - p0p_y * v0_x) * (p0p_x * v0_x + p0p_y * v0_y), (p0p_x * v0_y - p0p_y * v0_x)**2 - p0_mag * MU_KERBIN), r_nu, 'true anomaly')
+    true_anomaly = float(r_nu.value)
+    slice.release_register(r_p0p_x)
+    slice.release_register(r_p0p_y)
+    slice.release_register(r_p0_mag)
+    slice.release_register(r_pv_cross)
+    slice.release_register(r_pv_dot)
+    slice.release_register(r_k_sin_nu)
+    slice.release_register(r_k_cos_nu)
 
     # Report the registers in use at the end of the program
     slice.print_registers()
 
+    a_perceent_error = abs(float(r_a.value) - expected_a) / abs(expected_a) * 100
+    e_percent_error = abs(float(r_e.value) - expected_e) / abs(expected_e) * 100
+    i_percent_error = abs(float(r_inclination.value) - expected_i) / abs(expected_i) * 100
+    augp_percent_error = abs(float(r_augp.value) - expected_augp) / abs(expected_augp) * 100
+    lan_percent_error = abs(float(r_lan.value) - expected_lan) / abs(expected_lan) * 100
+    true_anomaly_percent_error = abs(true_anomaly - expected_true_anomaly) / abs(expected_true_anomaly) * 100
 
     # Print out the orbital information
     print()
@@ -959,6 +1021,16 @@ def determine_orbit(slice: Slice):
     print(f' Semi-major axis: {float(r_a.value):15.3f}          Eccentricity: {float(r_e.value):15.10f}')
     print(f'     Inclination: {float(r_inclination.value):15.10f}  Augment of Periapsis: {float(r_augp.value):15.10f}')
     print(f'                        Longitude of the Ascending Node: {float(r_lan.value):15.10f}')
+    print(f'                                     True Anomaly at p0: {true_anomaly:15.10f}')
+    print()
+    print('Errors:')
+    print(f' Semi-major axis: {a_perceent_error:8.5f}%          Eccentricity: {e_percent_error:8.5f}%')
+    print(f'     Inclination: {i_percent_error:8.5f}%  Augment of Periapsis: {augp_percent_error:8.5f}%')
+    print(f'                  Longitude of the Ascending Node: {lan_percent_error:8.5f}%')
+    print(f'                               True Anomaly at p0: {true_anomaly_percent_error:8.5f}%')
+
+
+
 
 
 
