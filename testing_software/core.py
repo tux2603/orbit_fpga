@@ -1,6 +1,8 @@
+from enum import Enum
 import numpy as np
+from functools import total_ordering
 
-
+@total_ordering
 class FakeFloat:
     def __init__(self, *, value: float|int|None = None,
                         signed_mantissa_bits : int|np.int32|None = None,
@@ -107,8 +109,23 @@ class FakeFloat:
         return np.int8(-1 if bits & 0x00800000 else 1)
 
     @property
+    def is_negative(self) -> bool:
+        bits = self.mantissa_bits
+        return (bits & 0x00800000) == 0x00800000
+
+    @property
     def value(self) -> float:
         return float(self)
+
+    @property
+    def abs(self) -> FakeFloat:
+        mantissa_bits = self.signed_mantissa_bits
+        exponent = self.exponent
+
+        if mantissa_bits & 0x00800000:
+            mantissa_bits = ((mantissa_bits ^ 0x00FFFFFF) + 1) & 0x00FFFFFF
+
+        return FakeFloat(signed_mantissa_bits=mantissa_bits, exponent=exponent)
 
     def __repr__(self):
         return f'FakeFloat(value={float(self)})'
@@ -116,15 +133,50 @@ class FakeFloat:
     def __float__(self):
         return float(self.sign * self.mantissa * np.pow(2.0, self.exponent))
 
+    def __eq__(self, other) -> bool:
+        if not isinstance(other, FakeFloat):
+            return NotImplemented
+        return self.raw_bits == other.raw_bits
+
+    def __lt__(self, other) -> bool:
+        if not isinstance(other, FakeFloat):
+            return NotImplemented
+
+        if self.is_negative and not other.is_negative:
+            return True
+        if not self.is_negative and other.is_negative:
+            return False
+        if not self.is_negative and not other.is_negative:
+            # Both values are positive
+            if self.exponent != other.exponent:
+                return bool(self.exponent < other.exponent)
+            return bool(self.mantissa_bits < other.mantissa_bits)
+        if self.is_negative and other.is_negative:
+            # Both values are negative
+            if self.exponent != other.exponent:
+                return bool(self.exponent > other.exponent)
+            return bool(self.mantissa_bits > other.mantissa_bits)
+
+        # Theoretically we should never get here
+        return NotImplemented
+
 
 class Register:
-    def __init__(self, index: int, name: str, *, value: FakeFloat|None = None, shared_registers: list[Register]|None = None):
+    def __init__(self, slice: Slice, index: int | None, name: str, *, value: FakeFloat|None = None, shared_registers: list[Register]|None = None, lazy=False):
+        if index is not None and lazy:
+            raise ValueError('Can not create a lazy register with a fixed index')
+
+        if value is not None and lazy:
+            raise ValueError('Can not create a lazy register with an initial value')
+
+        self._slice = slice
         self._index = index
         self._name = name
         self._value = value if value is not None else FakeFloat(value=0.0)
         self._is_valid = shared_registers is None # If this register is shared, it starts as invalid
         self._freed = False
         self._shared_registers = shared_registers if shared_registers is not None else []
+        self._reserved = not lazy
 
         # Make sure that all the shared registers know about this register
         for shared_register in self._shared_registers:
@@ -142,6 +194,8 @@ class Register:
 
     @property
     def index(self) -> int:
+        if self._index is None:
+            raise ValueError(f'Register \'{self}\' is lazy and has not been assigned an index')
         return self._index
 
     @property
@@ -154,6 +208,9 @@ class Register:
 
     @property
     def value(self) -> FakeFloat:
+        if not self._reserved:
+            raise ValueError(f'Register \'{self}\' is lazy and has not yet been reserved')
+
         if self._freed:
             raise ValueError(f'Register \'{self}\' has been freed and cannot be accessed.')
 
@@ -168,6 +225,21 @@ class Register:
 
     @value.setter
     def value(self, new_value: FakeFloat):
+        # If this is a lazy register that hasn't been reserved yet, reserve it now
+        if not self._reserved:
+            if self._slice.free_registers == 0:
+                raise RuntimeError('No registers are currently available')
+
+            for i in range(len(self._slice._register_maps)):
+                if len(self._slice._register_maps[i]) == 0:
+                    self._slice._register_maps[i].append(self)
+                    self._slice._num_active_registers += 1
+                    self._index = i
+                    break
+
+            self._reserved = True
+
+
         if self._freed is True:
             raise ValueError('Cannot set value of a freed register.')
 
@@ -194,26 +266,53 @@ class Register:
 
 
 class Slice:
+    class NegativeFlagSource(Enum):
+        NONE = 0
+        DEFAULT = 1
+        SRC_A = 2
+        SRC_B = 3
+
     def __init__(self):
+        self._negative_flag = False
+        self._src_a_negative_flag = False
+        self._src_b_negative_flag = False
+        self._octant_flag = None
         self._num_active_registers = 0
         self._register_maps = [[] for _ in range(32)]
 
-    def reserve_register(self, *, name: str, index: int|None = None, initial_value: FakeFloat|None = None) -> Register:
+    def reserve_register(self, *, name: str, index: int|None = None, initial_value: FakeFloat|None = None, lazy: bool = True) -> Register:
+
+        if index is not None and lazy:
+            raise ValueError('Can not lazily reserve a register at a specific index')
+
+        if initial_value is not None and lazy:
+            raise ValueError('Can not lazily reserve a register with an initial value')
+
+        if lazy:
+            initial_value = None
+        elif initial_value is None:
+            initial_value = FakeFloat(value=0.0)
+
         if index is not None:
-            if index < 0 or index >= len(self._register_assignment_counts):
+            if index < 0 or index >= len(self._register_maps):
                 raise IndexError('Register index out of range.')
             if len(self._register_maps[index]) > 0:
                 raise ValueError(f'Register {index} is already reserved.')
 
-            new_register = Register(index=index, name=name, value=initial_value if initial_value is not None else FakeFloat(value=0.0))
+            new_register = Register(slice=self, index=index, name=name, value=initial_value, lazy=lazy)
             self._register_maps[index].append(new_register)
             self._num_active_registers += 1
+            return new_register
+
+        # If lazy allocation is specified, do not assign the register an index until a value is written to it
+        if lazy:
+            new_register = Register(slice=self, index=None, name=name, value=initial_value, lazy=lazy)
             return new_register
 
         # If no index is provided, find the first free register
         for i in range(len(self._register_maps)):
             if len(self._register_maps[i]) == 0:
-                new_register = Register(index=i, name=name, value=initial_value if initial_value is not None else FakeFloat(value=0.0))
+                new_register = Register(slice=self, index=i, name=name, value=initial_value, lazy=lazy)
                 self._register_maps[i].append(new_register)
                 self._num_active_registers += 1
                 return new_register
@@ -234,7 +333,7 @@ class Slice:
         if register not in shared_registers:
             shared_registers.append(register)
 
-        new_register = Register(index=index, name=name, value=register.value, shared_registers=shared_registers)
+        new_register = Register(slice=self, index=index, name=name, value=register.value, shared_registers=shared_registers, lazy=False)
         self._register_maps[index].append(new_register)
 
         return new_register
@@ -283,12 +382,95 @@ class Slice:
             else:
                 print(f'  Register {i}: Free')
 
+    @property
+    def negative_flag(self):
+        return self._negative_flag
+
+    def set_negative_flag(self, a: Register):
+        self._negative_flag = float(a.value) < 0
+
+
+    # Swaps to values for atan2 based on their octant
+    # Source a is the y component, source b is the x component
+    def swap_octant(self, src_a: Register, src_b: Register, dest_a: Register, dest_b: Register):
+        # First, get the signs of src_a and src_b
+        self._src_a_negative_flag = src_a.value.is_negative
+        self._src_b_negative_flag = src_b.value.is_negative
+
+        self.operate(a=src_a, b=FakeFloat(value=1.0), dest=dest_a, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagSource.SRC_A)
+        self.operate(a=src_b, b=FakeFloat(value=1.0), dest=dest_b, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagSource.SRC_B)
+
+        is_b_lt_a = dest_b.value < dest_a.value
+        cmp_string = ''.join('1' if i else '0' for i  in (self._src_b_negative_flag, self._src_a_negative_flag, is_b_lt_a))
+
+        match cmp_string:
+            case '000':
+                self._octant_flag = 0
+            case '001':
+                self._octant_flag = 1
+            case '101':
+                self._octant_flag = 2
+            case '100':
+                self._octant_flag = 3
+            case '110':
+                self._octant_flag = 4
+            case '111':
+                self._octant_flag = 5
+            case '011':
+                self._octant_flag = 6
+            case '010':
+                self._octant_flag = 7
+
+
+        r_swap_temp = self.reserve_register(name='swap_temp')
+
+        self.move(a=dest_a if self._octant_flag in (0, 3, 4, 7) else dest_b, dest=r_swap_temp)
+        self.move(a=dest_a if self._octant_flag in (1, 2, 5, 6) else dest_b, dest=dest_b)
+        self.move(a=r_swap_temp, dest=dest_a)
+
+        self.release_register(r_swap_temp)
+
+
+    def adjust_octant(self, src: Register, dest: Register):
+        if self._octant_flag is None:
+            raise RuntimeError('Attempting to adjust the octant when no octant has been saved')
+
+        self._src_a_negative_flag = self._octant_flag % 2 == 1
+        self._src_b_negative_flag = self._octant_flag >= 4
+
+        r_adjust_reg = self.reserve_register(name='adjust_const')
+
+        match self._octant_flag:
+            case 0 | 7:
+                r_adjust_reg.value = FakeFloat(value=0.0)
+            case 1 | 2 | 5 | 6:
+                r_adjust_reg.value = FakeFloat(value=np.pi/2)
+            case 3 | 4:
+                r_adjust_reg.value = FakeFloat(value=np.pi)
+
+        self.operate(a=src, b=FakeFloat(value=1.0), c=r_adjust_reg, dest=dest, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagSource.SRC_A, subtract_c_based_on_flag=True)
+
+        self.release_register(r_adjust_reg)
+
+    def move(self, a: Register, dest: Register):
+        dest.value = a.value
+
+
     def operate(self, a: FakeFloat|Register, b: FakeFloat|Register,
         c: FakeFloat|Register|None = None, d: FakeFloat|Register|None = None,
-        debug: bool = False, dest: Register|None = None, negate_product = False, subtract_c = False) -> FakeFloat:
+        debug: bool = False, dest: Register|None = None, negate_product: bool = False,
+        include_negative_flag_in_product: bool = False, subtract_c: bool = False,
+        negative_flag_source: NegativeFlagSource = NegativeFlagSource.DEFAULT,
+        subtract_c_based_on_flag: bool = False) -> FakeFloat:
 
-        if negate_product and subtract_c:
-            raise ValueError('Cannot negate product and subtract c at the same time (maybe. I need to read the DSP48E1 documentation over again')
+        if subtract_c and subtract_c_based_on_flag:
+            raise ValueError('Can not subtract c based on the value of the flag when always subtracting c')
+
+        if subtract_c_based_on_flag:
+            subtract_c = self._src_b_negative_flag
+
+        if d is not None:
+            raise ValueError('Trying to avoid using d for simplicity')
 
         # If we're using register indexes, fetch them now
         if isinstance(a, Register):
@@ -381,6 +563,18 @@ class Slice:
         # # # # # DSP SLICE OPERAIONS # # # # #
         #  # # # # ----------------- # # # #  #
 
+        match negative_flag_source:
+            case Slice.NegativeFlagSource.NONE:
+                negative_flag = False
+            case Slice.NegativeFlagSource.DEFAULT:
+                negative_flag = self._negative_flag
+            case Slice.NegativeFlagSource.SRC_A:
+                negative_flag = self._src_a_negative_flag
+            case Slice.NegativeFlagSource.SRC_B:
+                negative_flag = self._src_b_negative_flag
+
+        negate_product = negate_product ^ (include_negative_flag_in_product and negative_flag)
+
         preadder_sq2_23 = a_aligned_sq2_23 + d_aligned_sq2_23
         product_sq3_40 = preadder_sq2_23 * b_aligned_sq1_17 if not negate_product else -preadder_sq2_23 * b_aligned_sq1_17
         result_sq7_40 = product_sq3_40 + c_aligned_sq7_40 if not subtract_c else product_sq3_40 - c_aligned_sq7_40
@@ -465,6 +659,7 @@ class Slice:
             dest.value = result_ff
 
         return result
+
 
     def raw_sub(self, reg1: Register, reg2: Register, dest: Register|None = None) -> np.uint32:
         # Subtracts the raw values in reg2 from reg1 and stores the result in dest

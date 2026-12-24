@@ -170,29 +170,29 @@ float inv(float input) {
 float atan2(floay y, float x) {
     // First, determine the octant
     int octant = 0;
-    if (x >= 0 && y >= 0 && abs(x) >= abs(y)) octant = 0;
-    if (x >= 0 && y >= 0 && abs(x) < abs(y)) octant = 1;
-    if (x < 0 && y >= 0 && abs(x) < abs(y)) octant = 2;
-    if (x < 0 && y >= 0 && abs(x) >= abs(y)) octant = 3;
-    if (x < 0 && y < 0 && abs(x) >= abs(y)) octant = 4;
-    if (x < 0 && y < 0 && abs(x) < abs(y)) octant = 5;
-    if (x >= 0 && y < 0 && abs(x) < abs(y)) octant = 6;
-    if (x >= 0 && y < 0 && abs(x) >= abs(y)) octant = 7;
+    if (x >= 0 && y >= 0 && x >= y) octant = 0;
+    if (x >= 0 && y >= 0 && x < y) octant = 1;
+    if (x < 0 && y >= 0 && -x < y) octant = 2;
+    if (x < 0 && y >= 0 && -x >= y) octant = 3;
+    if (x < 0 && y < 0 && -x >= -y) octant = 4;
+    if (x < 0 && y < 0 && -x < -y) octant = 5;
+    if (x >= 0 && y < 0 && x < -y) octant = 6;
+    if (x >= 0 && y < 0 && x >= -y) octant = 7;
 
     switch (octant) {
         case 0: z = y * inv(x); break;
         case 1: z = x * inv(y); break;
         case 2: z = -x * inv(y); break;
-        case 3: z = -y * inv(x); break;
-        case 4: z = y * inv(x); break;
-        case 5: z = x * inv(y); break;
-        case 6: z = -x * inv(y); break;
+        case 3: z = y * inv(-x); break;
+        case 4: z = -y * inv(-x); break;
+        case 5: z = -x * inv(-y); break;
+        case 6: z = x * inv(-y); break;
         case 7: z = -y * inv(x); break;
     }
 
     s = z * z;
 
-    intermediate = s * (C1 + s*(C3 + s*(C5 + s*(C7 + s*C9))));
+    intermediate = z * (C1 + s*(C3 + s*(C5 + s*(C7 + s*C9))));
 
     switch (octant) {
         case 0: result = intermediate; break;
