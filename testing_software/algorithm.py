@@ -1,3 +1,4 @@
+from platform import release
 from winreg import REG_OPTION_VOLATILE
 import numpy as np
 import quaternion
@@ -148,6 +149,18 @@ def atan2(slice: Slice, r_y: Register, r_x: Register, r_output: Register):
     slice.release_register(r_z)
 
 
+def sin_polynomial(slice: Slice, r_a: Register, r_sin: Register):
+    # Calculate the sine polynomial a + a^3 (C1 + a^2 (C2 + a^2 (C3 + a^2 C4)))
+    r_a_squared = slice.reserve_register(name='a^2')
+    slice.operate(a=r_a, b=r_a, dest=r_a_squared)
+    slice.operate(a=r_a_squared, b=SIN_C4, c=SIN_C3, dest=r_sin)
+    slice.operate(a=r_sin, b=r_a_squared, c=SIN_C2, dest=r_sin)
+    slice.operate(a=r_sin, b=r_a_squared, c=SIN_C1, dest=r_sin)
+    slice.operate(a=r_sin, b=r_a_squared, dest=r_sin)
+    slice.operate(a=r_sin, b=r_a, c=r_a, dest=r_sin)
+    slice.release_register(r_a_squared)
+
+
 def sin(slice: Slice, r_theta: Register, r_sin: Register):
     r_fold_adjustement = slice.reserve_register(name='Offset for folding theta')
     r_a = slice.reserve_register(name='a')
@@ -179,17 +192,34 @@ def sin(slice: Slice, r_theta: Register, r_sin: Register):
     slice.operate(a=r_a, b=FF_ONE, c=r_fold_adjustement, dest=r_a, subtract_c=True)
     slice.release_register(r_fold_adjustement)
 
-    # Calculate the sine polynomial a + a^3 (C1 + a^2 (C2 + a^2 (C3 + a^2 C4)))
-    r_a_squared = slice.reserve_register(name='a^2')
-    slice.operate(a=r_a, b=r_a, dest=r_a_squared)
-    slice.operate(a=r_a_squared, b=SIN_C4, c=SIN_C3, dest=r_sin)
-    slice.operate(a=r_sin, b=r_a_squared, c=SIN_C2, dest=r_sin)
-    slice.operate(a=r_sin, b=r_a_squared, c=SIN_C1, dest=r_sin)
-    slice.operate(a=r_sin, b=r_a_squared, dest=r_sin)
-    slice.operate(a=r_sin, b=r_a, c=r_a, dest=r_sin)
+    sin_polynomial(slice, r_a, r_sin)
     slice.release_register(r_a)
-    slice.release_register(r_a_squared)
 
+
+# Cosine is just straight up cheaper it'd seem
+def cos(slice: Slice, r_theta: Register, r_cos: Register):
+    r_fold_adjustement = slice.reserve_register(name='Offset for folding theta')
+    r_a = slice.reserve_register(name='a')
+
+    # Fold the angle into the range [-pi, pi]
+    slice.set_range_flags(r_theta, FF_NEG_PI, FF_PI)
+    r_pi = slice.reserve_register(name='pi')
+    slice.move(FF_PI, r_pi)
+
+    slice.operate(a=r_pi, b=FF_ONE, c=r_pi, dest=r_fold_adjustement,
+        negate_product=True, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagOpts.SRC_B,
+        subtract_c_based_on_flag=True, subtract_flag_source=Slice.NegativeFlagOpts.SRC_A)
+    slice.release_register(r_pi)
+
+    slice.operate(a=r_theta, b=FF_ONE, c=r_fold_adjustement, dest=r_a)
+    slice.release_register(r_fold_adjustement)
+
+    slice.set_negative_flag(r_a)
+    slice.operate(a=r_a, b=FF_ONE, dest=r_a, include_negative_flag_in_product=True)
+    slice.operate(a=r_a, b=FF_ONE, c=FF_HALF_PI, dest=r_a, negate_product=True)
+
+    sin_polynomial(slice, r_a, r_cos)
+    slice.release_register(r_a)
 
 
 # Finds the error between the nondimensional time of flight at a point x and the desired nondimensional time of flight
@@ -1146,15 +1176,16 @@ if __name__ == '__main__':
 
     r_theta = slice.reserve_register(name='theta')
     r_sin = slice.reserve_register(name='sin(theta)')
-    # r_cos = slice.reserve_register(name='cos(theta)')
+    r_cos = slice.reserve_register(name='cos(theta)')
 
     test_thetas = np.linspace(-1.9*np.pi, 1.9*np.pi, 100)
 
     for theta in test_thetas:
         r_theta.value = FakeFloat(value=theta)
         sin(slice, r_theta, r_sin)
+        cos(slice, r_theta, r_cos)
         check_value(slice, np.sin(theta), r_sin, 'sin(theta)')
-    #     check_value(slice, np.cos(theta), r_cos, 'cos(theta)')
+        check_value(slice, np.cos(theta), r_cos, 'cos(theta)')
 
     slice.release_register(r_theta)
     slice.release_register(r_sin)

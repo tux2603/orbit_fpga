@@ -157,7 +157,7 @@ class FakeFloat:
             # Both values are negative
             if self.exponent != other.exponent:
                 return bool(self.exponent > other.exponent)
-            return bool(self.mantissa_bits > other.mantissa_bits)
+            return bool(self.mantissa_bits < other.mantissa_bits)
 
         # Theoretically we should never get here
         return NotImplemented
