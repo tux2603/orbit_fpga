@@ -1,8 +1,8 @@
-from numpy.ma import isin
-from operator import neg
 from enum import Enum
-import numpy as np
 from functools import total_ordering
+
+import numpy as np
+
 
 @total_ordering
 class FakeFloat:
@@ -268,6 +268,8 @@ class Register:
 
 
 class Slice:
+    MAX_ITERATIONS: int = 10
+
     class NegativeFlagOpts(Enum):
         NONE = 0
         NEGATIVE = 1
@@ -275,6 +277,8 @@ class Slice:
         SRC_B = 3
 
     def __init__(self):
+        self._num_iterations = 0
+        self._are_iterations_done = False
         self._negative_flag = False
         self._src_a_flag = False
         self._src_b_flag = False
@@ -359,6 +363,25 @@ class Slice:
             self._num_active_registers -= 1
 
         register.free()
+
+    @property
+    def are_iterations_done(self) -> bool:
+        return self._are_iterations_done
+
+    def reset_iterations(self):
+        self._num_iterations = 0
+        self._are_iterations_done = False
+
+    def update_iterations(self, r_val: Register, negative_bound: FakeFloat, positive_bound: FakeFloat):
+        self._num_iterations += 1
+
+        if self._num_iterations >= Slice.MAX_ITERATIONS:
+            self._are_iterations_done = True
+
+        self.set_range_flags(r_val, negative_bound, positive_bound)
+
+        if not(self._src_a_flag or self._src_b_flag):
+            self._are_iterations_done = True
 
     @property
     def free_registers(self) -> int:
