@@ -1,3 +1,5 @@
+from numpy.ma import isin
+from operator import neg
 from enum import Enum
 import numpy as np
 from functools import total_ordering
@@ -266,16 +268,16 @@ class Register:
 
 
 class Slice:
-    class NegativeFlagSource(Enum):
+    class NegativeFlagOpts(Enum):
         NONE = 0
-        DEFAULT = 1
+        NEGATIVE = 1
         SRC_A = 2
         SRC_B = 3
 
     def __init__(self):
         self._negative_flag = False
-        self._src_a_negative_flag = False
-        self._src_b_negative_flag = False
+        self._src_a_flag = False
+        self._src_b_flag = False
         self._octant_flag = None
         self._num_active_registers = 0
         self._register_maps = [[] for _ in range(32)]
@@ -386,22 +388,30 @@ class Slice:
     def negative_flag(self):
         return self._negative_flag
 
-    def set_negative_flag(self, a: Register):
-        self._negative_flag = float(a.value) < 0
+    def set_negative_flag(self, a: Register, flag_opt: NegativeFlagOpts = NegativeFlagOpts.NEGATIVE):
+        match flag_opt:
+            case Slice.NegativeFlagOpts.NONE:
+                raise ValueError('Can not set a value to the NONE flag')
+            case Slice.NegativeFlagOpts.NEGATIVE:
+                self._negative_flag = float(a.value) < 0
+            case Slice.NegativeFlagOpts.SRC_A:
+                self._src_a_flag = float(a.value) < 0
+            case Slice.NegativeFlagOpts.SRC_B:
+                self._src_b_flag = float(a.value) < 0
 
 
     # Swaps to values for atan2 based on their octant
     # Source a is the y component, source b is the x component
     def swap_octant(self, src_a: Register, src_b: Register, dest_a: Register, dest_b: Register):
         # First, get the signs of src_a and src_b
-        self._src_a_negative_flag = src_a.value.is_negative
-        self._src_b_negative_flag = src_b.value.is_negative
+        self._src_a_flag = src_a.value.is_negative
+        self._src_b_flag = src_b.value.is_negative
 
-        self.operate(a=src_a, b=FakeFloat(value=1.0), dest=dest_a, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagSource.SRC_A)
-        self.operate(a=src_b, b=FakeFloat(value=1.0), dest=dest_b, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagSource.SRC_B)
+        self.operate(a=src_a, b=FakeFloat(value=1.0), dest=dest_a, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagOpts.SRC_A)
+        self.operate(a=src_b, b=FakeFloat(value=1.0), dest=dest_b, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagOpts.SRC_B)
 
         is_b_lt_a = dest_b.value < dest_a.value
-        cmp_string = ''.join('1' if i else '0' for i  in (self._src_b_negative_flag, self._src_a_negative_flag, is_b_lt_a))
+        cmp_string = ''.join('1' if i else '0' for i  in (self._src_b_flag, self._src_a_flag, is_b_lt_a))
 
         match cmp_string:
             case '000':
@@ -435,8 +445,8 @@ class Slice:
         if self._octant_flag is None:
             raise RuntimeError('Attempting to adjust the octant when no octant has been saved')
 
-        self._src_a_negative_flag = self._octant_flag % 2 == 1
-        self._src_b_negative_flag = self._octant_flag >= 4
+        self._src_a_flag = self._octant_flag % 2 == 1
+        self._src_b_flag = self._octant_flag >= 4
 
         r_adjust_reg = self.reserve_register(name='adjust_const')
 
@@ -448,26 +458,47 @@ class Slice:
             case 3 | 4:
                 r_adjust_reg.value = FakeFloat(value=np.pi)
 
-        self.operate(a=src, b=FakeFloat(value=1.0), c=r_adjust_reg, dest=dest, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagSource.SRC_A, subtract_c_based_on_flag=True)
+        self.operate(a=src, b=FakeFloat(value=1.0), c=r_adjust_reg, dest=dest, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagOpts.SRC_A, subtract_c_based_on_flag=True)
 
         self.release_register(r_adjust_reg)
 
-    def move(self, a: Register, dest: Register):
-        dest.value = a.value
+
+    def set_gt_lt_flags(self, src_a: Register, src_b: Register):
+        self._src_a_flag = src_a.value > src_b.value
+        self._src_b_flag = src_b.value > src_a.value
+
+
+    def set_range_flags(self, value: Register, range_min: FakeFloat, range_max: FakeFloat):
+        self._src_a_flag = value.value > range_max
+        self._src_b_flag = value.value < range_min
+
+
+    def move(self, a: Register|FakeFloat, dest: Register):
+        if isinstance(a, Register):
+            dest.value = a.value
+        else:
+            dest.value = a
 
 
     def operate(self, a: FakeFloat|Register, b: FakeFloat|Register,
         c: FakeFloat|Register|None = None, d: FakeFloat|Register|None = None,
         debug: bool = False, dest: Register|None = None, negate_product: bool = False,
         include_negative_flag_in_product: bool = False, subtract_c: bool = False,
-        negative_flag_source: NegativeFlagSource = NegativeFlagSource.DEFAULT,
-        subtract_c_based_on_flag: bool = False) -> FakeFloat:
+        negative_flag_source: NegativeFlagOpts = NegativeFlagOpts.NEGATIVE,
+        subtract_c_based_on_flag: bool = False, subtract_flag_source: NegativeFlagOpts = NegativeFlagOpts.SRC_B) -> FakeFloat:
 
         if subtract_c and subtract_c_based_on_flag:
             raise ValueError('Can not subtract c based on the value of the flag when always subtracting c')
 
         if subtract_c_based_on_flag:
-            subtract_c = self._src_b_negative_flag
+            if subtract_flag_source == Slice.NegativeFlagOpts.NONE:
+                raise ValueError('Can not subtract c based on the value of the flag when the flag source is NONE')
+            elif subtract_flag_source == Slice.NegativeFlagOpts.NEGATIVE:
+                raise ValueError('Can not subtract c based on the value of the flag when the flag source is NEGATIVE')
+            elif subtract_flag_source == Slice.NegativeFlagOpts.SRC_A:
+                subtract_c = self._src_a_flag
+            elif subtract_flag_source == Slice.NegativeFlagOpts.SRC_B:
+                subtract_c = self._src_b_flag
 
         if d is not None:
             raise ValueError('Trying to avoid using d for simplicity')
@@ -564,14 +595,14 @@ class Slice:
         #  # # # # ----------------- # # # #  #
 
         match negative_flag_source:
-            case Slice.NegativeFlagSource.NONE:
+            case Slice.NegativeFlagOpts.NONE:
                 negative_flag = False
-            case Slice.NegativeFlagSource.DEFAULT:
+            case Slice.NegativeFlagOpts.NEGATIVE:
                 negative_flag = self._negative_flag
-            case Slice.NegativeFlagSource.SRC_A:
-                negative_flag = self._src_a_negative_flag
-            case Slice.NegativeFlagSource.SRC_B:
-                negative_flag = self._src_b_negative_flag
+            case Slice.NegativeFlagOpts.SRC_A:
+                negative_flag = self._src_a_flag
+            case Slice.NegativeFlagOpts.SRC_B:
+                negative_flag = self._src_b_flag
 
         negate_product = negate_product ^ (include_negative_flag_in_product and negative_flag)
 

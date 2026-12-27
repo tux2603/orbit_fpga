@@ -1,12 +1,39 @@
-from core import *
+from winreg import REG_OPTION_VOLATILE
 import numpy as np
 import quaternion
+from core import *
 
 PERCENT_ERROR_TOLERANCE = 0.05
 ZERO_ERROR_TOLERANCE = 1e-9
-INV_SQRT_MAGIC_NUM = 0x005BAD43 # Found through optimization and testing
 MAX_ITERATIONS = 100
 ITERATION_TOLERANCE = 1e-6
+
+
+INV_SQRT_MAGIC_NUM = 0x005BAD43 # Found through optimization and testing
+
+ATAN2_C1 = FakeFloat(value=0.9998663294577195)
+ATAN2_C3 = FakeFloat(value=-0.3303047854156171)
+ATAN2_C5 = FakeFloat(value=0.1801592942949499)
+ATAN2_C7 = FakeFloat(value=-0.0851563503466237)
+ATAN2_C9 = FakeFloat(value=0.0208451139478195)
+SIN_C1 = FakeFloat(value=-0.16666659550)
+SIN_C2 = FakeFloat(value=0.0083330662460)
+SIN_C3 = FakeFloat(value=-0.00019809602898)
+SIN_C4 = FakeFloat(value=0.0000026057806297)
+
+FF_ONE = FakeFloat(value=1.0)
+FF_TWO = FakeFloat(value=2.0)
+FF_HALF = FakeFloat(value=0.5)
+FF_TWO_THIRDS = FakeFloat(value=2.0/3.0)
+FF_THREE_HALVES = FakeFloat(value=3.0/2.0)
+FF_101_PERCENT = FakeFloat(value=1.01)
+FF_NEG_PI = FakeFloat(value=-np.pi)
+FF_TWO_PI = FakeFloat(value=2*np.pi)
+FF_PI = FakeFloat(value=np.pi)
+FF_NEG_HALF_PI = FakeFloat(value=-np.pi/2)
+FF_HALF_PI = FakeFloat(value=np.pi/2)
+FF_32_17THS = FakeFloat(value=32/17)
+FF_46_17THS = FakeFloat(value=48/17)
 
 def check_value(slice, expected, reg, description):
     result = float(reg.value)
@@ -49,9 +76,9 @@ def inv_sqrt(slice: Slice, r_input: Register, r_output: Register):
 
     # Apply the approximation formula y = y * (1.5 - 0.5 * x * y * y) for 4 iterations
     for _ in range(3):
-        slice.operate(a=r_input, b=FakeFloat(value=-0.5), dest=r_work) # -0.5 * x
+        slice.operate(a=r_input, b=FF_HALF, dest=r_work, negate_product=True) # -0.5 * x
         slice.operate(a=r_work, b=r_output, dest=r_work) # -0.5 * x * y
-        slice.operate(a=r_work, b=r_output, c=FakeFloat(value=1.5), dest=r_work) # 1.5 - 0.5 * x * y * y
+        slice.operate(a=r_work, b=r_output, c=FF_THREE_HALVES, dest=r_work) # 1.5 - 0.5 * x * y * y
         slice.operate(a=r_work, b=r_output, dest=r_output) # y * (1.5 - 0.5 * x * y * y)
 
     slice.release_register(r_work)
@@ -59,26 +86,24 @@ def inv_sqrt(slice: Slice, r_input: Register, r_output: Register):
 # ~12 cycles?
 def inv(slice: Slice, r_source: Register, r_output: Register):
     # TODO: check to see if the input source needs to be normalized before calculating the inverse
-    ff_neg_32_17ths = FakeFloat(value=-32/17)
-    ff_48_17ths = FakeFloat(value=48/17)
     mantissa = FakeFloat(signed_mantissa_bits=r_source.value.signed_mantissa_bits, exponent=0)
     new_exponent = FakeFloat(signed_mantissa_bits=FakeFloat(value=1).signed_mantissa_bits, exponent=-r_source.value.exponent)
 
-    is_source_negative = float(r_source.value) < 0
+    slice.set_negative_flag(r_source)
 
     r_output.value = mantissa
-    slice.operate(a=r_output, b=ff_neg_32_17ths, c=ff_48_17ths, dest=r_output, negate_product=is_source_negative) # x0 = -32/17 * mantissa + 48/17
+    slice.operate(a=r_output, b=FF_32_17THS, c=FF_46_17THS, dest=r_output, negate_product=True, include_negative_flag_in_product=True) # x0 = -32/17 * mantissa + 48/17
     slice.operate(a=r_output, b=new_exponent, dest=r_output) # x0 * 2^-exponent
 
     r_work = slice.reserve_register(name='scratch work') # Work register for calculations
 
-    slice.operate(a=r_source, b=FakeFloat(value=1.0), dest=r_source, negate_product=is_source_negative)
+    slice.operate(a=r_source, b=FF_ONE, dest=r_source, include_negative_flag_in_product=True)
 
     for _ in range(6):
-        slice.operate(a=r_source, b=r_output, c=FakeFloat(value=2.0), dest=r_work, negate_product=True) # x * x0
+        slice.operate(a=r_source, b=r_output, c=FF_TWO, dest=r_work, negate_product=True) # x * x0
         slice.operate(a=r_output, b=r_work, dest=r_output) # x0 * (2 - x * x0)
 
-    slice.operate(a=r_output, b=FakeFloat(value=1.0), dest=r_output, negate_product=is_source_negative)
+    slice.operate(a=r_output, b=FF_ONE, dest=r_output, include_negative_flag_in_product=True)
 
     slice.release_register(r_work)
 
@@ -93,12 +118,6 @@ def atan2(slice: Slice, r_y: Register, r_x: Register, r_output: Register):
     # angle = float(np.arctan2(y_val, x_val))
     # angle_ff = FakeFloat(value=angle)
     # r_output.value = angle_ff
-
-    C1 = 0.9998663294577195
-    C3 = -0.3303047854156171
-    C5 = 0.1801592942949499
-    C7 = -0.0851563503466237
-    C9 = 0.0208451139478195
 
     r_numerator = slice.reserve_register(name='atan2 numerator')
     r_denominator = slice.reserve_register(name='atan2 denominator')
@@ -117,10 +136,10 @@ def atan2(slice: Slice, r_y: Register, r_x: Register, r_output: Register):
     slice.release_register(r_denominator_inv)
     slice.operate(a=r_z, b=r_z, dest=r_s)
 
-    slice.operate(a=r_s, b=FakeFloat(value=C9), c=FakeFloat(value=C7), dest=r_output)
-    slice.operate(a=r_output, b=r_s, c=FakeFloat(value=C5), dest=r_output)
-    slice.operate(a=r_output, b=r_s, c=FakeFloat(value=C3), dest=r_output)
-    slice.operate(a=r_output, b=r_s, c=FakeFloat(value=C1), dest=r_output)
+    slice.operate(a=r_s, b=ATAN2_C9, c=ATAN2_C7, dest=r_output)
+    slice.operate(a=r_output, b=r_s, c=ATAN2_C5, dest=r_output)
+    slice.operate(a=r_output, b=r_s, c=ATAN2_C3, dest=r_output)
+    slice.operate(a=r_output, b=r_s, c=ATAN2_C1, dest=r_output)
     slice.operate(a=r_output, b=r_z, dest=r_output)
 
     slice.adjust_octant(r_output, r_output)
@@ -128,16 +147,61 @@ def atan2(slice: Slice, r_y: Register, r_x: Register, r_output: Register):
     slice.release_register(r_s)
     slice.release_register(r_z)
 
-#
+
+def sin(slice: Slice, r_theta: Register, r_sin: Register):
+    r_fold_adjustement = slice.reserve_register(name='Offset for folding theta')
+    r_a = slice.reserve_register(name='a')
+
+    # Fold the angle into the range [-pi, pi]
+    slice.set_range_flags(r_theta, FF_NEG_PI, FF_PI)
+    r_pi = slice.reserve_register(name='pi')
+    slice.move(FF_PI, r_pi)
+
+    slice.operate(a=r_pi, b=FF_ONE, c=r_pi, dest=r_fold_adjustement,
+        negate_product=True, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagOpts.SRC_B,
+        subtract_c_based_on_flag=True, subtract_flag_source=Slice.NegativeFlagOpts.SRC_A)
+    slice.release_register(r_pi)
+
+    slice.operate(a=r_theta, b=FF_ONE, c=r_fold_adjustement, dest=r_a)
+
+    # Fold the angle again into the range [-pi/2, pi/2]
+    slice.set_range_flags(r_a, FF_NEG_HALF_PI, FF_HALF_PI)
+    r_half_pi = slice.reserve_register(name='pi/2')
+    slice.move(FF_HALF_PI, r_half_pi)
+
+    slice.operate(a=r_half_pi, b=FF_ONE, c=r_half_pi, dest=r_fold_adjustement,
+        negate_product=True, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagOpts.SRC_B,
+        subtract_c_based_on_flag=True, subtract_flag_source=Slice.NegativeFlagOpts.SRC_A)
+    slice.release_register(r_half_pi)
+
+    slice.operate(a=r_a, b=FF_ONE, dest=r_a, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagOpts.SRC_A)
+    slice.operate(a=r_a, b=FF_ONE, dest=r_a, include_negative_flag_in_product=True, negative_flag_source=Slice.NegativeFlagOpts.SRC_B)
+    slice.operate(a=r_a, b=FF_ONE, c=r_fold_adjustement, dest=r_a, subtract_c=True)
+    slice.release_register(r_fold_adjustement)
+
+    # Calculate the sine polynomial a + a^3 (C1 + a^2 (C2 + a^2 (C3 + a^2 C4)))
+    r_a_squared = slice.reserve_register(name='a^2')
+    slice.operate(a=r_a, b=r_a, dest=r_a_squared)
+    slice.operate(a=r_a_squared, b=SIN_C4, c=SIN_C3, dest=r_sin)
+    slice.operate(a=r_sin, b=r_a_squared, c=SIN_C2, dest=r_sin)
+    slice.operate(a=r_sin, b=r_a_squared, c=SIN_C1, dest=r_sin)
+    slice.operate(a=r_sin, b=r_a_squared, dest=r_sin)
+    slice.operate(a=r_sin, b=r_a, c=r_a, dest=r_sin)
+    slice.release_register(r_a)
+    slice.release_register(r_a_squared)
+
+
+
+# Finds the error between the nondimensional time of flight at a point x and the desired nondimensional time of flight
 def f_x(slice: Slice, r_x: Register, r_lambda: Register, r_lambda_squared: Register, r_t: Register, r_dest: Register):
     # Calculates the value of the optimization function at x and stores it in r_dest. Requires lambda and lambda squared to be pre-calculated
     # TODO: we might need to be a bit more strategic about the allocation/release of registers here to avoid running out of registers
     r_zeta = slice.reserve_register(name='zeta')
     r_zeta_inv_sqrt = slice.reserve_register(name='1/sqrt(zeta)')
-    slice.operate(a=r_x, b=r_x, c=FakeFloat(value=1.0), dest=r_zeta, negate_product=True) # zeta = 1 - x^2
+    slice.operate(a=r_x, b=r_x, c=FF_ONE, dest=r_zeta, negate_product=True) # zeta = 1 - x^2
     inv_sqrt(slice, r_zeta, r_zeta_inv_sqrt) # zeta_inv_sqrt = 1/sqrt(zeta)
     r_y_squared = slice.reserve_register(name='y^2')
-    slice.operate(a=r_lambda_squared, b=r_zeta, c=FakeFloat(value=1.0), dest=r_y_squared, negate_product=True)
+    slice.operate(a=r_lambda_squared, b=r_zeta, c=FF_ONE, dest=r_y_squared, negate_product=True)
     r_y_inv = slice.reserve_register(name='1/y')
     inv_sqrt(slice, r_y_squared, r_y_inv) # y_inv = 1/sqrt(y_squared)
     r_y = slice.reserve_register(name='y')
@@ -273,7 +337,7 @@ def determine_orbit(slice: Slice):
     r_packed_p0_p1_inv = slice.reserve_register(name='1/(||p1|| * ||p2||)')
     slice.operate(a=r_inv_p0_magnitude, b=r_inv_p1_magnitude, dest=r_packed_p0_p1_inv)
     slice.operate(a=r_inv_p1_magnitude, b=r_inv_p0_magnitude, c=r_packed_p0_p1_inv, dest=r_packed_p0_p1_inv)
-    slice.operate(a=r_packed_p0_p1_inv, b=FakeFloat(value=0.5), dest=r_packed_p0_p1_inv)
+    slice.operate(a=r_packed_p0_p1_inv, b=FF_HALF, dest=r_packed_p0_p1_inv)
     slice.release_register(r_inv_p0_magnitude)
     slice.release_register(r_inv_p1_magnitude)
 
@@ -332,8 +396,8 @@ def determine_orbit(slice: Slice):
     # Find the axis to rotate around to bring the perifocal plane to the xy plane
     r_rx = slice.reserve_register(name='r.x')
     r_ry = slice.reserve_register(name='r.y')
-    slice.operate(a=r_h_hat_y, b=FakeFloat(value=-1), dest=r_rx)  # -h_hat_y
-    slice.operate(a=r_h_hat_x, b=FakeFloat(value=1), dest=r_ry)  # h_hat_x
+    slice.operate(a=r_h_hat_y, b=FF_ONE, dest=r_rx, negate_product=True)  # -h_hat_y
+    slice.operate(a=r_h_hat_x, b=FF_ONE, dest=r_ry)  # h_hat_x
 
     # Calculate the square of the r magnitude
     r_r_squared = slice.reserve_register(name='||r||^2')
@@ -371,8 +435,8 @@ def determine_orbit(slice: Slice):
     r_inc_v = slice.reserve_register(name='1 - cos(i)') # v is 1 - cos(i)
     slice.operate(a=r_rx, b=r_r_hat_x, dest=r_inc_sin)  # rx * r_hatx
     slice.operate(a=r_ry, b=r_r_hat_y, c=r_inc_sin, dest=r_inc_sin)  # rx * r_hatx + ry * r_haty
-    slice.operate(a=r_h_hat_z, b=FakeFloat(value=1), dest=r_inc_cos)  # h_hatz
-    slice.operate(a=r_inc_cos, b=FakeFloat(value=-1), c=FakeFloat(value=1), dest=r_inc_v)  # 1 - cos_i
+    slice.operate(a=r_h_hat_z, b=FF_ONE, dest=r_inc_cos)  # h_hatz
+    slice.operate(a=r_inc_cos, b=FF_ONE, c=FF_ONE, dest=r_inc_v, negate_product=True)  # 1 - cos_i
     slice.release_register(r_rx)
     slice.release_register(r_ry)
     check_value(slice, r_hat_x * (-h_hat_y) + r_hat_y * (h_hat_x), r_inc_sin, 'sin(i)')
@@ -382,9 +446,9 @@ def determine_orbit(slice: Slice):
 
     # Flip the sign of the inclination if the sign of sin is negative
     slice.set_negative_flag(r_inc_sin)
-    slice.operate(a=r_r_hat_x, b=FakeFloat(value=1.0), dest=r_r_hat_x, include_negative_flag_in_product=True)
-    slice.operate(a=r_r_hat_y, b=FakeFloat(value=1.0), dest=r_r_hat_y, include_negative_flag_in_product=True)
-    slice.operate(a=r_inc_sin, b=FakeFloat(value=1.0), dest=r_inc_sin, include_negative_flag_in_product=True)
+    slice.operate(a=r_r_hat_x, b=FF_ONE, dest=r_r_hat_x, include_negative_flag_in_product=True)
+    slice.operate(a=r_r_hat_y, b=FF_ONE, dest=r_r_hat_y, include_negative_flag_in_product=True)
+    slice.operate(a=r_inc_sin, b=FF_ONE, dest=r_inc_sin, include_negative_flag_in_product=True)
     inc_sin = float(r_inc_sin.value)
     inc_cos = float(r_inc_cos.value)
     inc_v = float(r_inc_v.value)
@@ -399,7 +463,7 @@ def determine_orbit(slice: Slice):
     inclination = float(r_inclination.value)
 
     # We want to rotate to undo the inclination
-    slice.operate(a=r_inc_sin, b=FakeFloat(value=-1.0), dest=r_inc_sin)
+    slice.operate(a=r_inc_sin, b=FF_ONE, dest=r_inc_sin, negate_product=True)
     check_value(slice, np.sin(-inclination), r_inc_sin, 'sin(-i)')
     check_value(slice, np.cos(-inclination), r_inc_cos, 'cos(-i)')
     inc_sin = float(r_inc_sin.value)
@@ -426,7 +490,7 @@ def determine_orbit(slice: Slice):
     r_diag_x = slice.reuse_register(r_x_squared_v, name='r_hat.x^2 * (1 - cos(i)) + cos(i)')
     slice.operate(a=r_r_hat_x, b=r_r_hat_x, dest=r_x_squared)  # r_hatx^2
     slice.operate(a=r_x_squared, b=r_inc_v, dest=r_x_squared_v)  # r_hatx^2 * cos(i)
-    slice.operate(a=r_x_squared_v, b=FakeFloat(value=1), c=r_inc_cos, dest=r_diag_x)  # r_hatx^2 + r_haty^2 * cos(i)
+    slice.operate(a=r_x_squared_v, b=FF_ONE, c=r_inc_cos, dest=r_diag_x)  # r_hatx^2 + r_haty^2 * cos(i)
     slice.release_register(r_r_hat_x)
     slice.release_register(r_x_squared)
     slice.release_register(r_x_squared_v)
@@ -436,7 +500,7 @@ def determine_orbit(slice: Slice):
     r_diag_y = slice.reuse_register(r_y_squared_v, name='r_hat.y^2 * (1 - cos(i)) + cos(i)')
     slice.operate(a=r_r_hat_y, b=r_r_hat_y, dest=r_y_squared)  # r_haty^2
     slice.operate(a=r_y_squared, b=r_inc_v, dest=r_y_squared_v)  # r_haty^2 * cos(i)
-    slice.operate(a=r_y_squared_v, b=FakeFloat(value=1), c=r_inc_cos, dest=r_diag_y)  # r_haty^2 + r_hatx^2 * cos(i)
+    slice.operate(a=r_y_squared_v, b=FF_ONE, c=r_inc_cos, dest=r_diag_y)  # r_haty^2 + r_hatx^2 * cos(i)
     slice.release_register(r_r_hat_y)
     slice.release_register(r_y_squared)
     slice.release_register(r_y_squared_v)
@@ -548,8 +612,8 @@ def determine_orbit(slice: Slice):
     r_dx = slice.reserve_register(name='dx')
     r_dy = slice.reserve_register(name='dy')
     r_chord_squared = slice.reserve_register(name='chord^2')
-    slice.operate(a=r_p1p_x, b=FakeFloat(value=-1), c=r_p0p_x, dest=r_dx)  # p1p_x - p0p_x
-    slice.operate(a=r_p1p_y, b=FakeFloat(value=-1), c=r_p0p_y, dest=r_dy)  # p1p_y - p0p_y
+    slice.operate(a=r_p1p_x, b=FF_ONE, c=r_p0p_x, dest=r_dx, negate_product=True)  # p1p_x - p0p_x
+    slice.operate(a=r_p1p_y, b=FF_ONE, c=r_p0p_y, dest=r_dy, negate_product=True)  # p1p_y - p0p_y
     slice.operate(a=r_dx, b=r_dx, dest=r_chord_squared)  # dx^2
     slice.operate(a=r_dy, b=r_dy, c=r_chord_squared, dest=r_chord_squared)  # dx^2 + dy^2
     slice.release_register(r_dx)
@@ -573,16 +637,15 @@ def determine_orbit(slice: Slice):
 
     r_semiperimeter = slice.reserve_register(name='semiperimeter')
     r_semiperimeter_inv = slice.reserve_register(name='1/semiperimeter')
-    slice.operate(a=r_chord, b=FakeFloat(value=1.0), c=r_p0_mag, dest=r_semiperimeter)  # chord + p0_mag
-    slice.operate(a=r_semiperimeter, b=FakeFloat(value=1.0), c=r_p1_mag, dest=r_semiperimeter)  # chord + p0_mag + p1_mag
-    slice.operate(a=r_semiperimeter, b=FakeFloat(value=0.5), dest=r_semiperimeter)  # (chord + p0_mag + p1_mag) / 2
+    slice.operate(a=r_chord, b=FF_ONE, c=r_p0_mag, dest=r_semiperimeter)  # chord + p0_mag
+    slice.operate(a=r_semiperimeter, b=FF_ONE, c=r_p1_mag, dest=r_semiperimeter)  # chord + p0_mag + p1_mag
+    slice.operate(a=r_semiperimeter, b=FF_HALF, dest=r_semiperimeter)  # (chord + p0_mag + p1_mag) / 2
     inv(slice, r_semiperimeter, r_semiperimeter_inv)
     check_value(slice, (chord + float(r_p0_mag.value) + float(r_p1_mag.value)) / 2, r_semiperimeter, 'semiperimeter')
     check_value(slice, 2 / (chord + float(r_p0_mag.value) + float(r_p1_mag.value)), r_semiperimeter_inv, 'inv semiperimeter')
     semiperimeter = float(r_semiperimeter.value)
 
 
-    # TODO: DO THIS DO THIS DO THIS
     r_hp = slice.reserve_register(name='Normal vector, perifocal')
     slice.operate(a=r_p0p_hat_x, b=r_p1p_hat_y, dest=r_hp)
     slice.operate(a=r_p1p_hat_x, b=r_p0p_hat_y, c=r_hp, dest=r_hp, negate_product=True)
@@ -591,11 +654,10 @@ def determine_orbit(slice: Slice):
     slice.release_register(r_hp)
 
     # Find lambda
-    # TODO: Check to see if we have to invert lambda based on the "sign" of h
     r_lambda_squared = slice.reserve_register(name='lambda^2')
     r_lambda_inv = slice.reserve_register(name='1/lambda')
     r_lambda = slice.reserve_register(name='lambda')
-    slice.operate(a=r_chord, b=r_semiperimeter_inv, c=FakeFloat(value=1.0), dest=r_lambda_squared, negate_product=True)  # 1 - chord / semiperimeter
+    slice.operate(a=r_chord, b=r_semiperimeter_inv, c=FF_ONE, dest=r_lambda_squared, negate_product=True)  # 1 - chord / semiperimeter
     inv_sqrt(slice, r_lambda_squared, r_lambda_inv)
     slice.operate(a=r_lambda_squared, b=r_lambda_inv, dest=r_lambda, include_negative_flag_in_product=True)  # sqrt(1 - chord / semiperimeter)
     slice.release_register(r_lambda_inv)
@@ -614,7 +676,7 @@ def determine_orbit(slice: Slice):
     slice.operate(a=r_t_squared, b=r_semiperimeter_inv, dest=r_t_squared)
     slice.operate(a=r_t_squared, b=r_semiperimeter_inv, dest=r_t_squared)
     inv_sqrt(slice, r_t_squared, r_t_inv)
-    slice.operate(a=r_t_final, b=FakeFloat(value=1.0), c=r_t_initial, dest=r_t, subtract_c=True)
+    slice.operate(a=r_t_final, b=FF_ONE, c=r_t_initial, dest=r_t, subtract_c=True)
     slice.operate(a=r_t, b=r_t_inv, dest=r_t)
     slice.operate(a=r_t, b=r_t_squared, dest=r_t)
     inv(slice, r_t, r_t_inv)
@@ -628,8 +690,8 @@ def determine_orbit(slice: Slice):
 
     # Find the initial guess for the time of flight equation
     r_t1 = slice.reserve_register(name='T1')
-    slice.operate(a=r_lambda_squared, b=FakeFloat(value=-1.0), c=FakeFloat(value=1.0), dest=r_t1)
-    slice.operate(a=r_t1, b=FakeFloat(value=2.0/3.0), dest=r_t1)  # 2/3 * (1 - lambda^2)
+    slice.operate(a=r_lambda_squared, b=FF_ONE, c=FF_ONE, dest=r_t1, negate_product=True)
+    slice.operate(a=r_t1, b=FF_TWO_THIRDS, dest=r_t1)  # 2/3 * (1 - lambda^2)
     check_value(slice, 2/3 * (1 - lambda_val**2), r_t1, 't1')
     t1 = float(r_t1.value)
 
@@ -639,8 +701,8 @@ def determine_orbit(slice: Slice):
     r_x0 = slice.reserve_register(name='x0')
     r_x1 = slice.reserve_register(name='x1')
     slice.operate(a=r_t_inv, b=r_t1, dest=r_x0)  # t1 / t
-    slice.operate(a=r_x0, b=FakeFloat(value=2.0), c=FakeFloat(value=-1.0), dest=r_x0) # 2 * t1 / t - 1
-    slice.operate(a=r_x0, b=FakeFloat(value=1.01), dest=r_x1) # 65/64 * (2 * t1 / t - 1)
+    slice.operate(a=r_x0, b=FF_TWO, c=FF_ONE, dest=r_x0, subtract_c=True) # 2 * t1 / t - 1
+    slice.operate(a=r_x0, b=FF_101_PERCENT, dest=r_x1) # 65/64 * (2 * t1 / t - 1)
     slice.release_register(r_t_inv)
     slice.release_register(r_t1)
     check_value(slice, 2 * t1 / t - 1, r_x0, 'x0')
@@ -686,12 +748,12 @@ def determine_orbit(slice: Slice):
         r_f_x_new = slice.reserve_register(name='f(x_new)')
 
         # Use the secant method to find the next guess for x
-        slice.operate(a=r_f_x1, b=FakeFloat(value=1.0), c=r_f_x0, dest=r_x_new, subtract_c=True)
+        slice.operate(a=r_f_x1, b=FF_ONE, c=r_f_x0, dest=r_x_new, subtract_c=True)
         # print(f'denominator: {float(r_x_new.value)}')
         r_temp = slice.reserve_register(name='temp')
         inv(slice, r_x_new, r_temp)
         # print(f'denom inverse: {float(r_temp.value)}')
-        slice.operate(a=r_x1, b=FakeFloat(value=1.0), c=r_x0, dest=r_x_new, subtract_c=True)
+        slice.operate(a=r_x1, b=FF_ONE, c=r_x0, dest=r_x_new, subtract_c=True)
         # print(f'numerator: {float(r_x_new.value)}')
         slice.operate(a=r_x_new, b=r_temp, dest=r_x_new)
         slice.operate(a=r_x_new, b=r_f_x1, c=r_x1, dest=r_x_new, negate_product=True)
@@ -712,10 +774,10 @@ def determine_orbit(slice: Slice):
 
         # Copy the new values into the old values for the next iteration
         # TODO: Should we be able to just copy these directly?
-        slice.operate(a=r_x1, b=FakeFloat(value=1.0), dest=r_x0)  # x0 = x1
-        slice.operate(a=r_f_x1, b=FakeFloat(value=1.0), dest=r_f_x0)  # f_x0 = f_x1
-        slice.operate(a=r_x_new, b=FakeFloat(value=1.0), dest=r_x1)  # x1 = x_new
-        slice.operate(a=r_f_x_new, b=FakeFloat(value=1.0), dest=r_f_x1)  # f_x1 = f_x_new
+        slice.operate(a=r_x1, b=FF_ONE, dest=r_x0)  # x0 = x1
+        slice.operate(a=r_f_x1, b=FF_ONE, dest=r_f_x0)  # f_x0 = f_x1
+        slice.operate(a=r_x_new, b=FF_ONE, dest=r_x1)  # x1 = x_new
+        slice.operate(a=r_f_x_new, b=FF_ONE, dest=r_f_x1)  # f_x1 = f_x_new
         x0, f_x0 = float(r_x0.value), float(r_f_x0.value)
         x1, f_x1 = float(r_x1.value), float(r_f_x1.value)
 
@@ -726,7 +788,7 @@ def determine_orbit(slice: Slice):
 
     # Get the final value for x
     r_x_final = slice.reserve_register(name='x_final')
-    slice.operate(a=r_x1, b=FakeFloat(value=1.0), dest=r_x_final)  # x_final = x1
+    slice.operate(a=r_x1, b=FF_ONE, dest=r_x_final)  # x_final = x1
     check_value(slice, x1, r_x_final, 'x_final') # Mostly a formality
     slice.release_register(r_x0)
     slice.release_register(r_x1)
@@ -744,8 +806,8 @@ def determine_orbit(slice: Slice):
     r_y_final = slice.reserve_register(name='y_final')
     r_y_final_squared = slice.reserve_register(name='y_final^2')
     r_y_final_inv = slice.reserve_register(name='1/y_final')
-    slice.operate(a=r_x_final, b=r_x_final, c=FakeFloat(value=1.0), dest=r_y_final_squared, negate_product=True)  # 1 - x_final^2
-    slice.operate(a=r_y_final_squared, b=r_lambda_squared, c=FakeFloat(value=1.0), dest=r_y_final_squared, negate_product=True)  # 1 - lambda^2 * (1 - x_final^2)
+    slice.operate(a=r_x_final, b=r_x_final, c=FF_ONE, dest=r_y_final_squared, negate_product=True)  # 1 - x_final^2
+    slice.operate(a=r_y_final_squared, b=r_lambda_squared, c=FF_ONE, dest=r_y_final_squared, negate_product=True)  # 1 - lambda^2 * (1 - x_final^2)
     inv_sqrt(slice, r_y_final_squared, r_y_final_inv)
     slice.operate(a=r_y_final_squared, b=r_y_final_inv, dest=r_y_final)  # sqrt(1 - lambda^2 * (1 - x_final^2))
     check_value(slice, (1 - lambda_val**2 * (1 - x1**2))**0.5, r_y_final, 'y_final')
@@ -771,7 +833,7 @@ def determine_orbit(slice: Slice):
     gamma = float(r_gamma.value)
 
     r_rho = slice.reserve_register(name='rho')
-    slice.operate(a=r_p1_mag, b=FakeFloat(value=-1.0), c=r_p0_mag, dest=r_rho)  # p1_mag - p0_mag
+    slice.operate(a=r_p1_mag, b=FF_ONE, c=r_p0_mag, dest=r_rho, negate_product=True)  # p1_mag - p0_mag
     slice.operate(a=r_rho, b=r_chord_inv, dest=r_rho) # rho = (p1_mag - p0_mag) / chord
     slice.release_register(r_chord_inv)
     check_value(slice, (float(r_p0_mag.value) - float(r_p1_mag.value)) / chord, r_rho, 'rho')
@@ -780,7 +842,7 @@ def determine_orbit(slice: Slice):
     r_sigma = slice.reserve_register(name='sigma')
     r_sigma_squared = slice.reserve_register(name='sigma^2')
     r_sigma_inv = slice.reserve_register(name='1/sigma')
-    slice.operate(a=r_rho, b=r_rho, c=FakeFloat(value=1.0), dest=r_sigma_squared, negate_product=True) # 1 - rho^2
+    slice.operate(a=r_rho, b=r_rho, c=FF_ONE, dest=r_sigma_squared, negate_product=True) # 1 - rho^2
     inv_sqrt(slice, r_sigma_squared, r_sigma_inv)
     slice.operate(a=r_sigma_squared, b=r_sigma_inv, dest=r_sigma)
     slice.release_register(r_sigma_squared)
@@ -986,12 +1048,12 @@ def determine_orbit(slice: Slice):
     r_e_x = slice.reserve_register(name='e.x')
     r_e_y = slice.reserve_register(name='e.y')
     r_a = slice.reserve_register(name='a')
-    slice.operate(a=r_e0_x, b=FakeFloat(value=1.0), c=r_e1_x, dest=r_e_x)
-    slice.operate(a=r_e_x, b=FakeFloat(value=0.5), dest=r_e_x)
-    slice.operate(a=r_e0_y, b=FakeFloat(value=1.0), c=r_e1_y, dest=r_e_y)
-    slice.operate(a=r_e_y, b=FakeFloat(value=0.5), dest=r_e_y)
-    slice.operate(a=r_a0, b=FakeFloat(value=1.0), c=r_a1, dest=r_a)
-    slice.operate(a=r_a, b=FakeFloat(value=0.5), dest=r_a)
+    slice.operate(a=r_e0_x, b=FF_ONE, c=r_e1_x, dest=r_e_x)
+    slice.operate(a=r_e_x, b=FF_HALF, dest=r_e_x)
+    slice.operate(a=r_e0_y, b=FF_ONE, c=r_e1_y, dest=r_e_y)
+    slice.operate(a=r_e_y, b=FF_HALF, dest=r_e_y)
+    slice.operate(a=r_a0, b=FF_ONE, c=r_a1, dest=r_a)
+    slice.operate(a=r_a, b=FF_HALF, dest=r_a)
     slice.release_register(r_e0_x)
     slice.release_register(r_e0_y)
     slice.release_register(r_e1_x)
@@ -1002,7 +1064,7 @@ def determine_orbit(slice: Slice):
     # Find the augment of the periapsis
     r_augp = slice.reserve_register(name='augp')
     atan2(slice, r_e_y, r_e_x, r_augp)
-    slice.operate(a=r_augp, b=FakeFloat(value=1.0), c=r_lan, dest=r_augp, subtract_c=True)
+    slice.operate(a=r_augp, b=FF_ONE, c=r_lan, dest=r_augp, subtract_c=True)
 
     # Find the eccentricity
     r_e_squared = slice.reserve_register(name='e^2')
@@ -1081,4 +1143,20 @@ def determine_orbit(slice: Slice):
 
 if __name__ == '__main__':
     slice = Slice()
+
+    r_theta = slice.reserve_register(name='theta')
+    r_sin = slice.reserve_register(name='sin(theta)')
+    # r_cos = slice.reserve_register(name='cos(theta)')
+
+    test_thetas = np.linspace(-1.9*np.pi, 1.9*np.pi, 100)
+
+    for theta in test_thetas:
+        r_theta.value = FakeFloat(value=theta)
+        sin(slice, r_theta, r_sin)
+        check_value(slice, np.sin(theta), r_sin, 'sin(theta)')
+    #     check_value(slice, np.cos(theta), r_cos, 'cos(theta)')
+
+    slice.release_register(r_theta)
+    slice.release_register(r_sin)
+
     determine_orbit(slice)
