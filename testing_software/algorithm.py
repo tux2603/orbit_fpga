@@ -676,7 +676,7 @@ def determine_orbit(slice: Slice, r_p0x: Register, r_p0y: Register, r_p0z: Regis
     r_t_squared = slice.reserve_register(name='T^2')
     r_t_inv = slice.reserve_register(name='1/T')
     r_t = slice.reserve_register(name='T')
-    slice.operate(a=FF_TWO_MU, b=r_semiperimeter_inv, dest=r_t_squared)
+    slice.operate(a=r_semiperimeter_inv, b=FF_TWO_MU, dest=r_t_squared)
     slice.operate(a=r_t_squared, b=r_semiperimeter_inv, dest=r_t_squared)
     slice.operate(a=r_t_squared, b=r_semiperimeter_inv, dest=r_t_squared)
     inv_sqrt(slice, r_t_squared, r_t_inv)

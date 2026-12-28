@@ -457,6 +457,7 @@ class Slice:
 
         r_swap_temp = self.reserve_register(name='swap_temp')
 
+        # TODO: probably don't use move here to make code generation easier
         self.move(a=dest_a if self._octant_flag in (0, 3, 4, 7) else dest_b, dest=r_swap_temp)
         self.move(a=dest_a if self._octant_flag in (1, 2, 5, 6) else dest_b, dest=dest_b)
         self.move(a=r_swap_temp, dest=dest_a)
@@ -503,8 +504,7 @@ class Slice:
             dest.value = a
 
 
-    def operate(self, a: FakeFloat|Register, b: FakeFloat|Register,
-        c: FakeFloat|Register|None = None, d: FakeFloat|Register|None = None,
+    def operate(self, a: Register, b: FakeFloat|Register, c: FakeFloat|Register|None = None,
         debug: bool = False, dest: Register|None = None, negate_product: bool = False,
         include_negative_flag_in_product: bool = False, subtract_c: bool = False,
         negative_flag_source: NegativeFlagOpts = NegativeFlagOpts.NEGATIVE,
@@ -523,81 +523,73 @@ class Slice:
             elif subtract_flag_source == Slice.NegativeFlagOpts.SRC_B:
                 subtract_c = self._src_b_flag
 
-        if d is not None:
-            raise ValueError('Trying to avoid using d for simplicity')
-
-        # If we're using register indexes, fetch them now
-        if isinstance(a, Register):
-            a = a.value
+        # If we're using registers, fetch the floating point value from them
+        a: FakeFloat = a.value
         if isinstance(b, Register):
             b = b.value
         if isinstance(c, Register):
             c = c.value
-        if isinstance(d, Register):
-            d = d.value
 
         if debug:
-            if c is None and d is None:
+            if c is None:
                 print(f'Performing operation {float(a)} * {float(b)}')
-            elif c is not None and d is None:
+            elif c is not None:
                 print(f'Performing operation {float(a)} * {float(b)} + {float(c)}')
-            elif c is None and d is not None:
-                print(f'Performing operation ({float(a)} + {float(d)}) * {float(b)}')
-            elif c is not None and d is not None:
-                print(f'Performing operation ({float(a)} + {float(d)}) * {float(b)} + {float(c)}')
 
         #  # # # # --------------- # # # #  #
         # # # # # FABRIC OPERATIONS # # # # #
         #  # # # # --------------- # # # #  #
 
         # Performs the operations (a + d) * b + c, where c and d are optional. If c and d are not provided, they  are treated as zero
-        preadder_exponent = max(a.exponent, d.exponent if d is not None else a.exponent)
+        preadder_exponent = a.exponent
         product_exponent = preadder_exponent + b.exponent
         result_exponent = max(product_exponent, c.exponent if c is not None else product_exponent)
 
         if debug:
-            print(f'Exponents: a={a.exponent}, b={b.exponent}, c={c.exponent if c is not None else 'None'}, d={d.exponent if d is not None else 'None'}')
+            print(f'Exponents: a={a.exponent}, b={b.exponent}, c={c.exponent if c is not None else 'None'}')
 
         # Read in the mantissas and convert them to the input types
         a_fixed_sq2_23 = np.int64(a.signed_mantissa_bits)
         b_fixed_sq1_17 = np.int64(b.signed_mantissa_bits) >> 6  # Shift right by 6 to convert from SQ1.23 to SQ1.17
         c_fixed_sq7_40 = np.int64(c.signed_mantissa_bits) << 17 if c is not None else 0 # Shift left by 17 to convert from SQ1.23 to SQ1.40
-        d_fixed_sq2_23 = np.int64(d.signed_mantissa_bits) if d is not None else 0
 
         if debug:
             a_float = (a_fixed_sq2_23 / (1 << 23)) * np.pow(2.0, a.exponent)
             b_float = (b_fixed_sq1_17 / (1 << 17)) * np.pow(2.0, b.exponent)
             c_float = (c_fixed_sq7_40 / (1 << 40)) * np.pow(2.0, c.exponent) if c is not None else 0.0
-            d_float = (d_fixed_sq2_23 / (1 << 23)) * np.pow(2.0, d.exponent) if d is not None else 0.0
-            print(f'Initial value float equivalents: a={a_float}, b={b_float}, c={c_float}, d={d_float}')
+            print(f'Initial value float equivalents: a={a_float}, b={b_float}, c={c_float}')
 
         # Get the decimal places aligned for the additions
-        a_shift_amt = preadder_exponent - a.exponent
-        b_shift_amt = 0 # We're just never gonna shift b
+        # a_shift_amt = 0 # A is by itself now, so we never need to shift it
+        # b_shift_amt = 0 # We're just never gonna shift b
         c_shift_amt = (product_exponent - c.exponent) if c is not None else 0
-        d_shift_amt = (preadder_exponent - d.exponent) if d is not None else 0
 
         # We can shift c to the left by at most 7 bits before we start losing data. Beyond that point we have to remove
         # precision from the a and d inputs
         if c_shift_amt < -7:
+            # result exponent is c
             diff = -7 - c_shift_amt
-            a_shift_amt += diff
-            d_shift_amt += diff
+            a_shift_amt = diff
             preadder_exponent += diff
             product_exponent += diff
-            result_exponent -= 7
+            result_exponent = c.exponent - 7 if c is not None else 0
             c_shift_amt = -7
         elif c_shift_amt < 0:
-            result_exponent += c_shift_amt
+            # result exponent is c
+            result_exponent = product_exponent
+            a_shift_amt = 0
+        else:
+            # result exponent is product
+            result_exponent = product_exponent
+            a_shift_amt = 0
 
         if debug:
-            print(f'Shift amounts: a={a_shift_amt}, b={b_shift_amt}, c={c_shift_amt}, d={d_shift_amt}')
+            print(f'Shift amounts: a={a_shift_amt}, c={c_shift_amt}')
             print(f'Intermediate exponents: preadder={preadder_exponent}, product={product_exponent}, result={result_exponent}')
 
         # Shift the mantissas to align them for addition
         a_aligned_sq2_23 = a_fixed_sq2_23 >> a_shift_amt
-        b_aligned_sq1_17 = b_fixed_sq1_17 >> b_shift_amt
-        d_aligned_sq2_23 = d_fixed_sq2_23 >> d_shift_amt
+        b_aligned_sq1_17 = b_fixed_sq1_17
 
         if c_shift_amt < 0:
             c_aligned_sq7_40 = c_fixed_sq7_40 << -c_shift_amt
@@ -607,11 +599,10 @@ class Slice:
             c_aligned_sq7_40 = c_fixed_sq7_40
 
         if debug:
-            a_float = (float(a_aligned_sq2_23) / (1 << 23)) * np.pow(2.0, preadder_exponent)
+            a_float = (float(a_aligned_sq2_23) / (1 << 23)) * np.pow(2.0, a.exponent + a_shift_amt)
             b_float = (float(b_aligned_sq1_17) / (1 << 17)) * np.pow(2.0, b.exponent)
             c_float = (float(c_aligned_sq7_40) / (1 << 40)) * np.pow(2.0, result_exponent)
-            d_float = (float(d_aligned_sq2_23) / (1 << 23)) * np.pow(2.0, preadder_exponent)
-            print(f'Aligned value float equivalents: a={a_float:0.10f}, b={b_float:0.10f}, c={c_float:0.10f}, d={d_float:0.10f}')
+            print(f'Aligned value float equivalents: a={a_float:0.10f}, b={b_float:0.10f}, c={c_float:0.10f}')
 
         #  # # # # ----------------- # # # #  #
         # # # # # DSP SLICE OPERAIONS # # # # #
@@ -629,8 +620,8 @@ class Slice:
 
         negate_product = negate_product ^ (include_negative_flag_in_product and negative_flag)
 
-        preadder_sq2_23 = a_aligned_sq2_23 + d_aligned_sq2_23
-        product_sq3_40 = preadder_sq2_23 * b_aligned_sq1_17 if not negate_product else -preadder_sq2_23 * b_aligned_sq1_17
+        # preadder_sq2_23 = a_aligned_sq2_23
+        product_sq3_40 = a_aligned_sq2_23 * b_aligned_sq1_17 if not negate_product else -a_aligned_sq2_23 * b_aligned_sq1_17
         result_sq7_40 = product_sq3_40 + c_aligned_sq7_40 if not subtract_c else product_sq3_40 - c_aligned_sq7_40
 
         #  # # # # --------------- # # # #  #
