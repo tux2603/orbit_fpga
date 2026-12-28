@@ -25,7 +25,16 @@ module slice
         input op_c_src_t op_c_src,
         input reg_d_src_t reg_d_src,
 
-        input logic reg_d_wen
+        // control logic to select the operation for the DSP
+        input logic dsp_negate_product,
+        input logic dsp_subtract_c,
+        input logic dsp_raw_add,
+
+        input logic reg_d_wen,
+
+        output logic [31:0] reg_a_out
+        // output logic [31:0] reg_b_out,
+        // output logic [31:0] reg_c_out
     );
 
     // Values to carry the three operands selected for the various values
@@ -39,6 +48,10 @@ module slice
     logic [31:0] reg_c_data;
 
     logic [31:0] alu_result;
+
+    assign reg_a_out = reg_a_data;
+    assign reg_b_out = reg_b_data;
+    assign reg_c_out = reg_c_data;
 
 
     // Select the operand sources based on the control signals
@@ -88,9 +101,9 @@ module slice
         .op_a(op_a),
         .op_b(op_b),
         .op_c(op_c),
-        .negate_product(1'b0), // TODO: Add control signal for this
-        .subtract_c(1'b0), // TODO: Add control signal for this
-        .raw_add(1'b0), // TODO: Add control signal for this
+        .negate_product(dsp_negate_product),
+        .subtract_c(dsp_subtract_c),
+        .raw_add(dsp_raw_add),
         .result(alu_result)
     );
 endmodule

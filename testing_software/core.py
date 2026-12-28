@@ -639,31 +639,30 @@ class Slice:
             result = FakeFloat(value=0.0)
 
         else:
-            # Find the position of the most significant bit (MSB)
-            # This will be the greatest n at which the bit at index n and the bit at index n+1 are different
-            # We will use this to determine how much we need to shift the result to normalize it
-            msb_position = 46
+            # This mirrors the normalizer in hdl/orbits/datapath/dsp.sv.
+            #
+            # Count the redundant leading sign bits of the 48 bit result. Starting at bit 47, keep going while
+            # a bit matches the bit below it. The count is at most 47, which only happens for a result of -1
+            # (all ones), since zero is handled above.
+            norm_shift = 0
+            while norm_shift < 47 and ((result_sq7_40 >> (46 - norm_shift)) & 0x3) in [0x0, 0x3]:
+                norm_shift += 1
 
-            while (result_sq7_40 >> msb_position) & 0x3 in [0x0, 0x3] and msb_position > 0:
-                msb_position -= 1
+            # Shift left by that count so that the top two bits (47 and 46) differ. Only redundant sign bits
+            # are shifted out of the top, so this is lossless. The hardware only ever shifts left.
+            normalized_result_sq7_40 = result_sq7_40 << norm_shift
 
-            # The format of the output should be SQ1.23, so we need to shift the result such that the MSB is at bit 23
-            shift_amount = msb_position - 39
+            # The format of the output should be SQ1.23, so the MSB needs to end up at bit 39 of the SQ7.40
+            # value, which is a right shift of (7 - norm_shift) from the fully normalized value (negative means
+            # a left shift). Each bit shifted right adds one to the exponent.
+            shift_amount = 7 - norm_shift
 
             if debug:
-                print(f'Most significant bit was found at position {msb_position}, or an offset of {shift_amount} from the normalized position')
+                print(f'Result has {norm_shift} redundant leading sign bits, or an offset of {shift_amount} from the normalized position')
 
-            if shift_amount < 0:
-                if debug:
-                    print(f'Shifting result left by {-shift_amount} bits to normalize to SQ1.40')
-                normalized_result_sq1_40 = result_sq7_40 << -shift_amount
-                normalized_exponent = result_exponent + shift_amount
-
-            else:
-                if debug:
-                    print(f'Shifting result right by {shift_amount} bits to normalize to SQ1.40')
-                normalized_result_sq1_40 = result_sq7_40 >> shift_amount
-                normalized_exponent = result_exponent + shift_amount
+            # Shifting right by 7 more gives the SQ1.40 value, with the MSB at bit 39.
+            normalized_result_sq1_40 = normalized_result_sq7_40 >> 7
+            normalized_exponent = result_exponent + shift_amount
 
             if debug:
                 print(f'Normalized result: 0x{(normalized_result_sq1_40>>40)&0xFFFFFF:06x}.{normalized_result_sq1_40&0xFFFFFFFFFF:010x}*2^{normalized_exponent}')
